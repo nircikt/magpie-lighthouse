@@ -95,6 +95,23 @@ const SIGN_IN_HINT =
 /** 上游会话表上限：登录/会话多了不能无限涨 */
 const SESSION_CAP = 64
 
+/**
+ * 冷路径调试日志（`LIGHTHOUSE_DEBUG_FILE` 指向文件时才写）。
+ *
+ * ⚠ 必须是**模块级**函数：下面 `fetch` 的最外层 catch 也要用它，
+ *   写在 `handleChat` 里的话，那个兜底 catch 自己会 `ReferenceError` ——
+ *   兜底的兜底又漏一次，宿主照样退出。
+ */
+function debugLog(line) {
+  const f = process.env.LIGHTHOUSE_DEBUG_FILE
+  if (!f) return
+  try {
+    appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
+  } catch {
+    /* 调试日志失败不影响业务 */
+  }
+}
+
 // ── 小工具 ───────────────────────────────────────────────────────────
 
 function envNumber(name) {
@@ -731,13 +748,6 @@ async function handleChat(args, creds, state) {
   //   （不是在重放一次已经产生计费/副作用的对话）。
   //   只重试网络层错误，不重试 HTTP 状态码 —— 429/401 必须原样交给宿主分流。
   const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
-  const debugLog = (line) => {
-    const f = process.env.LIGHTHOUSE_DEBUG_FILE
-    if (!f) return
-    try {
-      appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
-    } catch { /* 调试日志失败不影响业务 */ }
-  }
   for (let attempt = 1; ; attempt++) {
     try {
       if (process.env.LIGHTHOUSE_DEBUG_FILE) {
@@ -933,23 +943,56 @@ export function loaderHook(input = {}, options = {}) {
     /**
      * 一次聊天请求：OpenAI 请求体进，标准 Response 出。
      * 这是热路径的**唯一**入口，`fetch` 只负责把 (target, init) 拆成请求体。
+     *
+     * ⚠ 这里必须是 `fetch` 的**最外层** try/catch：magpie 的插件宿主是 Bun，
+     *   任何从这个函数**冒出去**的 promise 拒绝都会让宿主进程退出
+     *   （GUI 上的表现是 `the plugin host quit: exit status 1`，同一宿主里的
+     *   其它 provider 一起掉线）。上游在 SSE 首帧前 RST（`socket hang up` /
+     *   `ECONNRESET`）就是一条真实触发路径，而 `handleChat` 内部的 catch 只覆盖
+     *   到 `httpFetch` 调用本身，后续读流/读头仍可能抛。
+     *   兜底策略：转成标准 Response + 502（`code: upstream_reset`），绝不外抛。
      */
     const chatFetch = async (reqBody, signal) => {
-      // getAuth 抛错 = 未登录（不能让异常冒到宿主的 SDK 里，那会被当成插件崩了）
-      let auth = null
       try {
-        auth = (await authSource()) ?? null
-      } catch {
-        auth = null
+        // getAuth 抛错 = 未登录（不能让异常冒到宿主的 SDK 里，那会被当成插件崩了）
+        let auth = null
+        try {
+          auth = (await authSource()) ?? null
+        } catch {
+          auth = null
+        }
+        return await handleChat(reqBody && typeof reqBody === "object" ? reqBody : {}, auth, { ...state, signal })
+      } catch (err) {
+        const msg = String(err?.message ?? err ?? "")
+        debugLog(`chatFetch threw name=${err?.name} msg=${msg.slice(0, 300)}`)
+        if (signal?.aborted || err?.name === "AbortError") {
+          return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+        }
+        return errorResponse(502, redactUrl(`Lighthouse AI 请求处理中断：${msg || "未知错误"}`), {
+          code: /socket hang up|ECONNRESET|other side closed|UND_ERR_SOCKET/i.test(msg)
+            ? "upstream_reset"
+            : "upstream_error",
+        })
       }
-      return handleChat(reqBody && typeof reqBody === "object" ? reqBody : {}, auth, { ...state, signal })
     }
 
     return {
       baseURL: BASE_V1,
       apiKey: "lighthouse",
       // target 被忽略：本插件只有一个出口（CHAT_URL，见 context.mjs）
-      fetch: (target, init) => chatFetch(parseInitBody(init?.body), init?.signal ?? target?.signal),
+      fetch: (target, init) => {
+        // 请求体解析本身也可能抛（宿主偶尔给的是流/坏 JSON）—— 同样不能外抛
+        let body
+        try {
+          body = parseInitBody(init?.body)
+        } catch (err) {
+          debugLog(`parseInitBody threw msg=${String(err?.message ?? err).slice(0, 300)}`)
+          return Promise.resolve(
+            errorResponse(400, "这次请求体解析不了（不是合法 JSON）。", { code: "bad_request" }),
+          )
+        }
+        return chatFetch(body, init?.signal ?? target?.signal)
+      },
     }
   }
 }

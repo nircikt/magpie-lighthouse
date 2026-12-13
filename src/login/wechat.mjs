@@ -97,10 +97,10 @@ export function issueUrl(base = OAUTH_BASE) {
  * `userId` 决定卡片身份（magpie 按 accountId/uid 去重账号）。
  *
  * @param {unknown} token
- * @returns {{ userId: string, nickname: string, exp: number, raw: Record<string, unknown> | null }}
+ * @returns {{ userId: string, nickname: string, exp: number, jti: string, raw: Record<string, unknown> | null }}
  */
 export function readTokenClaims(token) {
-  const empty = { userId: "", nickname: "", exp: 0, raw: null }
+  const empty = { userId: "", nickname: "", exp: 0, jti: "", raw: null }
   const parts = String(token ?? "").split(".")
   if (parts.length < 2) return empty
   try {
@@ -112,6 +112,8 @@ export function readTokenClaims(token) {
       userId: p.userId != null ? String(p.userId) : p.uid != null ? String(p.uid) : String(p.sub ?? ""),
       nickname: String(p.providerUsername ?? p.nickname ?? ""),
       exp: Number(p.exp) || 0,
+      // jti 只用来做「这枚 refreshToken 是不是配这枚 accessToken」的归属校验
+      jti: String(p.jti ?? ""),
       raw: p,
     }
   } catch {
@@ -129,6 +131,44 @@ export function readTokenClaims(token) {
  */
 export function looksLikeAccessToken(s) {
   return /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/.test(String(s ?? "").trim())
+}
+
+/**
+ * OrcaTerm 桌面客户端那枚**长效 refreshToken** 的形状：`<jti>.<数字>.<43 字符>`。
+ *
+ * 为什么必须有这个：微信 OAuth 扫码（网页端）拿到的 `refreshToken` 其实就是 accessToken
+ * 本身（或干脆没有），2 小时一到整条链就死（`OAuthRefreshToken` 回 `SESSION_EXPIRED`）。
+ * 桌面客户端在 `/oauth/wechat/exchange` 里多带一个 `client: "desktop"`，响应才会给这枚
+ * 可反复使用的长效凭据。
+ */
+const REFRESH_TOKEN_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d{1,6}\.[A-Za-z0-9_-]{43}$/
+
+/**
+ * 像不像官方长效 refreshToken。
+ * @param {unknown} s
+ * @returns {boolean}
+ */
+export function looksLikeRefreshToken(s) {
+  return REFRESH_TOKEN_RE.test(String(s ?? "").trim())
+}
+
+/**
+ * 返回「属于这枚 accessToken」的 refreshToken，否则空串。
+ *
+ * 归属判据和官方客户端一致：`<jti>` 前缀必须等于 accessToken 的 `jti`。
+ * 不这么验的话，旧账号里 `refresh`/`metadata.refreshToken` 存的 accessToken 副本会被
+ * 当成 refreshToken 发出去，换回来的是 `INVALID_REFRESH_TOKEN`。
+ *
+ * @param {unknown} refreshToken
+ * @param {unknown} accessToken
+ * @returns {string}
+ */
+export function refreshTokenFor(refreshToken, accessToken) {
+  const r = String(refreshToken ?? "").trim()
+  if (!looksLikeRefreshToken(r)) return ""
+  const jti = readTokenClaims(accessToken).jti
+  return jti && r.split(".")[0] === jti ? r : ""
 }
 
 /**
@@ -226,20 +266,29 @@ export async function issueAccessToken({
  * 只给「没有 Chromium、走了 OrcaTerm 自有微信 OAuth」那条兜底路用。
  * 新链路（`__Secure-ot_session`）不需要它 —— 那边再调一次 OAuthIssueAccessToken 即可。
  *
+ * ⚠ 和官方客户端一致：**有长效 refreshToken 时发 `{refreshToken}`**，没有才退开发
+ *   `{accessToken}`（后者只在临期窗口内有效，过了 2 小时上游整条会话回收 → `SESSION_EXPIRED`）。
+ *
  * @param {unknown} token 当前 accessToken
  * @param {object} [opts]
- * @returns {Promise<{ accessToken: string, expiresAt: number }>}
+ * @param {string} [opts.refreshToken] 官方长效 refreshToken（有就优先用它续期）
+ * @returns {Promise<{ accessToken: string, expiresAt: number, refreshToken: string, rotated: boolean }>}
  */
-export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now } = {}) {
+export async function refreshOAuthToken(
+  token,
+  { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now, refreshToken = "" } = {},
+) {
   const current = String(token ?? "").trim()
-  if (!current) throw new LoginError("BAD_SESSION", "没有可续期的 token。")
+  const rt = String(refreshToken ?? "").trim()
+  if (!current && !rt) throw new LoginError("BAD_SESSION", "没有可续期的 token。")
+  const data = rt ? { refreshToken: rt } : { accessToken: current }
 
   let res
   try {
     res = await fetchImpl(`${String(base).replace(/\/+$/, "")}/cgi/api?action=${REFRESH_ACTION}`, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
-      body: JSON.stringify({ action: REFRESH_ACTION, data: { accessToken: current } }),
+      body: JSON.stringify({ action: REFRESH_ACTION, data }),
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
@@ -251,13 +300,21 @@ export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetch
   const r = json?.data?.Response ?? json?.data
   const next = String(r?.AccessToken ?? r?.accessToken ?? "")
   if (!next) {
-    const msg = String(r?.Error?.Message ?? json?.message ?? text.slice(0, 160))
-    throw issueFailure(msg)
+    // ⚠ Code 与 Message 必须都带上：终局判据（SESSION_EXPIRED / INVALID_REFRESH_TOKEN）
+    //   只在 Code 里，只取 Message 会把「登录已失效」当成普通抖动，永远不提示重登。
+    const msg = [r?.Error?.Code, r?.Error?.Message, json?.message]
+      .filter((v) => v !== undefined && v !== null && String(v).trim())
+      .join(" | ")
+    throw issueFailure(msg || text.slice(0, 160))
   }
   const claims = readTokenClaims(next)
+  // 上游可能轮换 refreshToken；给了新的（且和新 access 的 jti 配套）就换成新的，否则沿用。
+  const rotatedToken = refreshTokenFor(r?.refreshToken ?? r?.refresh_token ?? r?.RefreshToken, next)
   return {
     accessToken: next,
     expiresAt: claims.exp ? claims.exp * 1000 : now() + 2 * 60 * 60 * 1000,
+    refreshToken: rotatedToken || rt,
+    rotated: Boolean(rotatedToken && rotatedToken !== rt),
   }
 }
 
@@ -311,7 +368,11 @@ export function wechatQrUrl({ appid, redirectUri, state, scope = "snsapi_login" 
 }
 
 /**
- * 微信回调里的 code → JWT。
+ * 微信回调里的 code → JWT（+ 官方长效 refreshToken）。
+ *
+ * ⚠ 请求体必须带 `client: "desktop"`：这是官方桌面客户端的换票字段，少了它上游照样
+ *   200，但**只回 accessToken 的副本当 refreshToken**，2 小时一到 `OAuthRefreshToken`
+ *   就回 `SESSION_EXPIRED` —— 这就是「登录 2 小时就掉」的根因（不是上游不支持续期）。
  *
  * @param {{ code: string, state: string, base?: string, fetchImpl?: typeof fetch, timeoutMs?: number, now?: () => number }} o
  */
@@ -331,7 +392,7 @@ export async function exchangeWechatCode({
     res = await fetchImpl(`${origin}/oauth/wechat/exchange`, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
-      body: JSON.stringify({ code: c, state: String(state ?? "") }),
+      body: JSON.stringify({ code: c, state: String(state ?? ""), client: "desktop" }),
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
@@ -355,6 +416,8 @@ export async function exchangeWechatCode({
     userId,
     nickname: String(d.providerUsername ?? ""),
     avatar: String(d.avatar ?? ""),
+    // 长效凭据：必须和这枚 accessToken 的 jti 配套（旧账号可能给的是 JWT 副本 → 空串，不伪造）
+    refreshToken: refreshTokenFor(d.refreshToken ?? d.refresh_token ?? d.RefreshToken, token),
     expiresAt: expiresIn ? now() + expiresIn * 1000 : claims.exp ? claims.exp * 1000 : now() + 2 * 60 * 60 * 1000,
   }
 }
@@ -590,19 +653,23 @@ function capturePageHtml({ appid, redirectUri, state, bridgeOrigin }) {
 }
 
 /**
- * 把上游的失败文案翻成可操作的错误，并标出「是不是真失效」。
+ * 登录态**真失效**的判据（唯一一处，`hooks/refresh.mjs` 也 import 这一份）。
  *
- * ⚠ 登录真失效的判据只有三个（INTEGRATION §1.3 / SPEC §1.2 实测）：
- *   `NEED_UIN_AND_SKEY`、`VERIFY_*`、`code 10050000`。
- *   其余（网络抖动、参数不对、上游 5xx）**不能**标 expired ——
- *   把一个好账号标成「需要重新登录」比不续期更糟。
- *
+ * 前三个来自 INTEGRATION §1.3 / SPEC §1.2 实测：`NEED_UIN_AND_SKEY`、`VERIFY_*`、`code 10050000`。
+ * 后两个是续期特有：`SESSION_EXPIRED`（这条 OAuth 会话整体回收，典型场景是把 2 小时
+ * JWT 当 refreshToken 用到过期之后）、`INVALID_REFRESH_TOKEN`（凭据形状/归属不对）。
+ * 其余（网络抖动、参数不对、上游 5xx）**不能**标 expired —— 把一个好账号标成
+ * 「需要重新登录」比不续期更糟。
+ */
+export const FATAL_AUTH_RE = /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000|SESSION_EXPIRED|INVALID_REFRESH_TOKEN/i
+
+/**
  * @param {string} message
  * @returns {LoginError}
  */
 function issueFailure(message) {
   const msg = String(message ?? "")
-  if (/NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000/i.test(msg)) {
+  if (FATAL_AUTH_RE.test(msg)) {
     return new LoginError(
       "EXPIRED",
       `登录态已失效（${msg.slice(0, 120)}）。请重新扫码登录；控制台 cookie 也可以粘贴使用（权限面更大）。`,

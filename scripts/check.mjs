@@ -834,6 +834,85 @@ const SUSPECT = [
   }
 }
 
+// ── ⑨ 续期凭据（长效 refreshToken）─────────────────────────────────────
+//
+// 这一组守的是「登录 2 小时就掉」的根因，全是静态断言：
+//   · exchange 必须带 client:"desktop"，否则上游只回 accessToken 副本；
+//   · 续期必须优先发 {refreshToken}；
+//   · refreshToken 与 accessToken 的 jti 必须配套校验；
+//   · 不能把 JWT 当 `__Secure-ot_session`（旧 bug：methods 里 `session: r.accessToken`）；
+//   · fetch 最外层必须有 catch（Bun 宿主遇到外抛的 promise 拒绝会整体退出）。
+
+grp("⑨ 续期凭据（长效 refreshToken）与宿主存活")
+
+const wechatSrc = readText(join(ROOT, "src/login/wechat.mjs")) ?? ""
+const refreshSrc = readText(join(ROOT, "src/hooks/refresh.mjs")) ?? ""
+const methodsSrc = readText(join(ROOT, "src/hooks/methods.mjs")) ?? ""
+const loaderSrc = readText(join(ROOT, "src/hooks/loader.mjs")) ?? ""
+const authSrc = readText(join(ROOT, "src/auth.mjs")) ?? ""
+
+ok(/client:\s*"desktop"/.test(wechatSrc),
+  "exchange 请求体带 client:\"desktop\"",
+  "少了它上游照样 200，但只回 accessToken 副本当 refreshToken → 2 小时后必 SESSION_EXPIRED")
+
+ok(/export function looksLikeRefreshToken/.test(wechatSrc) &&
+    /const REFRESH_TOKEN_RE\s*=/.test(wechatSrc),
+  "wechat.mjs 用形状正则识别长效 refreshToken",
+  "形状是 <uuid>.<数字>.<43 字符>；按字段名信任会把 JWT 副本当成可续凭据")
+
+ok(/export function refreshTokenFor/.test(wechatSrc) && /\.jti\b/.test(wechatSrc),
+  "refreshToken 与 accessToken 做 jti 归属校验",
+  "jti 不配套会被上游判 INVALID_REFRESH_TOKEN，等于白续")
+
+ok(/refreshToken\s*=\s*""/.test(wechatSrc) &&
+    /const data = rt \? \{ refreshToken: rt \} : \{ accessToken: current \}/.test(wechatSrc),
+  "refreshOAuthToken 有 refreshToken 就发 refreshToken，没有才退回 accessToken",
+  "只发 accessToken 的续期在过期点之后必失败")
+
+ok(/Error\?\.Code/.test(wechatSrc),
+  "换票/续期的错误信息带上 Error.Code",
+  "终局判据（SESSION_EXPIRED / INVALID_REFRESH_TOKEN）只在 Code 里")
+
+ok(/export function refreshTokenOf/.test(refreshSrc),
+  "refresh.mjs 能从 refresh / metadata.refreshToken 取长效凭据",
+  "老账号字段位置不统一，只认一个位置会漏")
+
+ok(/if \(looksLikeRefreshToken\(s\)\) continue/.test(refreshSrc),
+  "sessionOf 明确排除 refreshToken 形状",
+  "refreshToken 与 ot_session 同形；混用会拿它打 OAuthIssueAccessToken → VERIFY_USER_FAILED")
+
+ok(!/session:\s*r\.accessToken/.test(methodsSrc),
+  "methods.mjs 不把 accessToken 当 ot_session 写进凭据",
+  "这是 0.2.1 及以前的真实 bug：登录后第一次续期就 VERIFY_USER_FAILED")
+
+ok(/refreshToken:\s*r\.refreshToken/.test(methodsSrc),
+  "微信两条链路都把 exchange 返回的 refreshToken 交给 oauthCreds",
+  "漏一条 = 那条路的账号 2 小时后掉线")
+
+{
+  const minutes = (src, name) => {
+    const m = String(src ?? "").match(new RegExp(`${name}\\s*=\\s*(\\d+)\\s*\\*\\s*(60_000|60\\s*\\*\\s*1000)`))
+    return m ? Number(m[1]) : NaN
+  }
+  const lead = minutes(authSrc, "REFRESH_LEAD_MS")
+  const guard = minutes(refreshSrc, "REFRESH_LEAD_GUARD_MS")
+  ok(lead > 0 && lead <= 90 && guard > lead,
+    "续期窗口常量自洽：宿主 refreshLead < refresh.mjs 的新鲜度阈值",
+    `lead=${lead} 分钟 / guard=${guard} 分钟；guard 必须更大，否则宿主到点那次续期会被自己短路掉`)
+}
+
+ok(/^function debugLog\(/m.test(loaderSrc),
+  "loader 的 debugLog 在模块级（不是 handleChat 内部）",
+  "写在函数里的话，兜底 catch 自己会 ReferenceError，兜底等于没有")
+
+ok(/const chatFetch = async[\s\S]{0,400}?try \{[\s\S]{0,600}?\} catch \(err\) \{/.test(loaderSrc),
+  "chatFetch 有最外层 try/catch",
+  "从 fetch 冒出去的 promise 拒绝会让 Bun 插件宿主整体退出（the plugin host quit）")
+
+ok(/upstream_reset/.test(loaderSrc),
+  "上游断连被归类成 upstream_reset（502）",
+  "RST 是网络层事实，不是凭据失效，绝不能标 signIn: expired")
+
 // ── 输出 ─────────────────────────────────────────────────────────────
 
 const COLOR = !process.env.NO_COLOR && Boolean(process.stdout.isTTY)

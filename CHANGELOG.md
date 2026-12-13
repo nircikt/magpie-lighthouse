@@ -1,3 +1,49 @@
+## 0.2.2 — 2026-12-14
+
+**根治「登录 2 小时就掉」：微信 OAuth 改用官方长效 refreshToken；上游 RST 不再杀宿主**
+
+现象：走「微信扫码登录」的账号，登录后**整 2 小时**（JWT `exp` 一到）就开始报登录失效，
+必须重新扫码；控制台 cookie 链路不受影响。
+
+根因（两个 bug 叠加，与 magpie-orcaterm 0.4.12 同源）：
+
+1. `/oauth/wechat/exchange` 请求体只有 `{ code, state }`，**少了 `client: "desktop"`**。
+   这是官方桌面客户端的换票字段：少了它上游照样 200，但返回的 `refreshToken` 只是
+   accessToken 的副本 —— 2 小时一到，`action=OAuthRefreshToken` 回 `SESSION_EXPIRED`。
+   以前据此得出的「上游不支持续期」结论是错的。
+2. `methods.mjs` 两处调用 `oauthCreds({ session: r.accessToken })`，把 accessToken 当
+   `__Secure-ot_session` 写进 `metadata.ot_session`。续期时它被拿去打
+   `OAuthIssueAccessToken` → `VERIFY_USER_FAILED`。
+
+改法：
+
+- exchange 请求体补 `client: "desktop"`，并收下响应里的长效 `refreshToken`
+  （形状 `<jti>.<数字>.<43 字符>`）；用 `jti` 校验归属，不配套就丢弃，绝不伪造。
+- 新增 `looksLikeRefreshToken(s)` / `refreshTokenFor(refreshToken, accessToken)`（`src/login/wechat.mjs`）。
+- `refreshOAuthToken(token, { refreshToken })`：有长效凭据就发 `{ refreshToken }`，
+  没有才退回 `{ accessToken }`；上游轮换时吸收新值；错误信息带上 `Error.Code`
+  （终局判据只在 Code 里）。
+- 续期优先级：长效 `refreshToken` → `ot_session` → accessToken。`sessionOf()` 显式排除
+  refreshToken 形状，`refreshTokenOf()` 兼容 `refresh` / `metadata.refreshToken` 两个位置。
+- 终局判定收敛到 `FATAL_AUTH_RE`（`NEED_UIN_AND_SKEY` / `VERIFY_*` / `10050000` /
+  `SESSION_EXPIRED` / `INVALID_REFRESH_TOKEN`）。老账号（无长效凭据）续期被拒但 JWT
+  还没过期时返回 `signIn: "kept"` + `metadata.lastRefreshError`，**不把好账号标成要重登**。
+- `fetch` 加最外层 `try/catch`：上游在 SSE 首帧前 RST（`socket hang up` / `ECONNRESET`）
+  以前以未处理的 promise 拒绝冒到 Bun 插件宿主（`the plugin host quit: exit status 1`，
+  同宿主的其它 provider 一起掉线），现在统一转成 `502 + code: upstream_reset`。
+  `debugLog` 提到模块级 —— 写在 `handleChat` 里的话兜底 catch 自己会 `ReferenceError`。
+
+**老账号需要重扫一次**：0.2.1 及以前落库的账号里只有 JWT 副本，没有长效 `refreshToken`，
+那条会话在上游侧已回收，无法无损升级。
+
+验证：
+
+- `node --test` → **251/251 通过**（新增 `tests/refreshtoken.test.mjs` 18 条：形状、jti 归属、
+  `client: "desktop"`、续期字段、轮换、`kept`/`expired` 分流、RST 不外抛）
+- `node scripts/check.mjs` → **通过 96 · 警告 0 · 失败 0**（新增第 ⑨ 组「续期凭据与宿主存活」
+  13 条静态断言，含 lead/guard 常量关系）
+- `magpie provider test lighthouse` → 见发布说明（真凭据实测）
+
 ## 0.2.1 — 2026-12-02
 
 **额度卡片改为「免费」，并修掉一个会让插件宿主崩溃的路径**

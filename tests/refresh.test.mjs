@@ -183,20 +183,30 @@ test("上游报 NEED_UIN_AND_SKEY → 同样算登录失效", async () => {
   await assert.rejects(() => refreshAccount(oauthCreds(), { fetchImpl }), (err) => err.signIn === "expired")
 })
 
-test("网络炸了 → 不抛、不伪造，原样返回", async () => {
+test("网络炸了 → 不抛、不伪造 token，标 kept（账号保留）", async () => {
   const fetchImpl = async () => {
     throw new Error("ECONNRESET")
   }
   const old = oauthCreds()
   const out = await refreshAccount(old, { fetchImpl })
-  assert.deepEqual(out, old)
+  // 关键：凭据一个字段都不能被替换
+  assert.equal(out.access, old.access)
+  assert.equal(out.refresh, old.refresh)
+  assert.equal(out.expires, old.expires)
+  assert.equal(out.metadata.kind, "oauth")
+  // 但必须显式告诉宿主「别踢人」
+  assert.equal(out.signIn, "kept")
+  assert.equal(out.metadata.lastRefreshError.code, "REFRESH_FAILED")
 })
 
-test("上游返回别的原因（如 5xx 文案）→ 不标 expired，原样返回", async () => {
+test("上游返回别的原因（如 5xx 文案）→ 不标 expired，标 kept", async () => {
   const fetchImpl = fakeFetch(() => ({ data: { Response: { Error: { Message: "internal error, try later" } } } }))
   const old = oauthCreds()
   const out = await refreshAccount(old, { fetchImpl })
-  assert.deepEqual(out, old)
+  assert.equal(out.access, old.access)
+  assert.equal(out.refresh, old.refresh)
+  assert.equal(out.signIn, "kept")
+  assert.equal(out.metadata.lastRefreshError.code, "REFRESH_FAILED")
 })
 
 // ── 合并语义（本文件的铁律） ─────────────────────────────────────────────

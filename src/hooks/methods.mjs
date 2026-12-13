@@ -200,9 +200,12 @@ async function wechatScanCdp(started, options, signal) {
     //   别再换 OAuthIssueAccessToken —— 那个接口只认 __Secure-ot_session cookie 链路，
     //   拿 OAuth token 去换会得到 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`
     //   （2026-12-01 实测两次，白扫两遍码）。
+    // ⚠ 绝不能把 accessToken 当 session 传进来：它会被写进 metadata.ot_session，续期时
+    //   被当成 `__Secure-ot_session` 打 OAuthIssueAccessToken → VERIFY_USER_FAILED
+    //   → 表现为「登录 2 小时就掉」。这里只传 exchange 真正给的两样东西。
     return oauthCreds({
       accessToken: r.accessToken,
-      session: r.accessToken,
+      refreshToken: r.refreshToken,
       expiresAt: r.expiresAt,
       userId: r.userId,
       nickname: r.nickname,
@@ -522,7 +525,7 @@ async function captureAuthorize(options) {
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
         return oauthCreds({
           accessToken: r.accessToken,
-          session: r.accessToken,
+          refreshToken: r.refreshToken,
           expiresAt: r.expiresAt,
           userId: r.userId,
           nickname: r.nickname,
@@ -537,29 +540,36 @@ async function captureAuthorize(options) {
 // ── creds 组装 ───────────────────────────────────────────────────────────
 
 /**
- * 新链路 creds。
+ * OAuth 链路 creds。
  *
- * `access` 放**当前可用的 JWT**（loader 直接 `Authorization: Bearer`），
- * `refresh` 放长期有效的 `__Secure-ot_session`（续期就是拿它再换一次 JWT）。
+ * `access` 放**当前可用的 JWT**（loader 直接 `Authorization: Bearer`）；
+ * `refresh` 放能真正续期的凭据，优先级：
+ *   ① 官方长效 `refreshToken`（桌面客户端那枚，唯一过了 2 小时还能续的）
+ *   ② `__Secure-ot_session`（拿它再换一次 JWT）
+ *   ③ 都没有就重复 access（老账号，只在临期窗口内能续）
+ *
  * 这样 `expires` 到点时宿主调 refresh，能真的换出新 token，而不是重新扫码。
  *
- * @param {{ accessToken: string, session: string, expiresAt: number, userId?: string, nickname?: string }} o
+ * @param {{ accessToken: string, session?: string, refreshToken?: string, expiresAt: number, userId?: string, nickname?: string }} o
  */
-function oauthCreds({ accessToken, session, expiresAt, userId = "", nickname = "" }) {
+function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
   const uid = String(userId || "lighthouse-oauth")
   const label = nickname ? `Lighthouse AI·${nickname}` : `Lighthouse AI·${uid.slice(0, 8)}`
   const expires = Number(expiresAt) || 0
+  const rt = String(refreshToken ?? "").trim()
   return {
     type: "success",
     access: String(accessToken),
-    // ⚠ 必须有 refresh：没有它宿主不会落盘。有 session 就用它，没有（第二代链路）就重复 access。
-    refresh: session || String(accessToken),
+    // ⚠ 必须有 refresh：没有它宿主不会落盘。
+    //   长效 refreshToken 优先（它能过 2 小时），其次 ot_session，最后重复 access。
+    refresh: rt || session || String(accessToken),
     expires,
     accountId: label,
     uid,
     metadata: {
       kind: "oauth",
       ...(session ? { ot_session: session } : {}),
+      ...(rt ? { refreshToken: rt } : {}),
       openid: String(userId || ""),
       userId: String(userId || ""),
       ...(nickname ? { nickname } : {}),

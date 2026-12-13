@@ -1,6 +1,6 @@
 {
   "name": "magpie-lighthouse",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "magpie / OpenCode provider plugin for Tencent Cloud Lighthouse AI (轻量应用服务器): OpenAI-compatible reverse proxy over the Lighthouse assistant on Tencent's shared lightai backend, with WeChat QR / console-cookie sign-in, 9 selectable models, SSE translation, 429-envelope handling and hunyuan_ai quota reporting.",
   "type": "module",
   "main": "./index.mjs",
