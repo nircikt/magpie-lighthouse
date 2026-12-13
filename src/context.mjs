@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto"
 export const PROVIDER = "lighthouse"
 
 // 展示名 = magpie 卡片标题（也写进了 package.json 的 magpie.name，check.mjs 会比对）
-export const PROVIDER_NAME = "腾讯云 Lighthouse AI TENCENT"
+export const PROVIDER_NAME = "lighthouse"
 
 // magpie 内置 OpenAI SDK 的 id。留空 = 用 magpie 自带的兼容层，
 // 不声明 `@ai-sdk/openai`：我们不上报 tokens，也不需要它帮忙拼 URL。

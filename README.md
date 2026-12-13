@@ -1,6 +1,6 @@
-# 腾讯云 Lighthouse AI · magpie / OpenCode 供应商插件
+# lighthouse · magpie / OpenCode 供应商插件
 
-> `0.2.2` · provider id 固定为 **`lighthouse`**
+> `0.2.3` · provider id 固定为 **`lighthouse`** · 卡片显示名就是 **`lighthouse`**
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)。
 

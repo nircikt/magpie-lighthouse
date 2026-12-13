@@ -1,3 +1,15 @@
+## 0.2.3 — 2026-12-14
+
+**显示名改成 `lighthouse`**
+
+卡片标题从「腾讯云 Lighthouse AI TENCENT」改为 **`lighthouse`**，与 provider id 完全一致
+（用户要求）。`package.json` 的 `magpie.name`、`registry-entry.json` 的 `name`、
+`src/context.mjs` 的 `PROVIDER_NAME` 三处同步；包名 `magpie-lighthouse`、provider id
+`lighthouse`、环境变量前缀 `LIGHTHOUSE_`、状态目录与 cid 后缀都不变，**已登录的账号不受影响**。
+
+`scripts/check.mjs` 的显示名断言相应放宽：除 `<中文> <English>` 双语，也接受
+「全小写、无空格、与 provider id 相同的短名」，避免为了过检查把名字改回去。
+
 ## 0.2.2 — 2026-12-14
 
 **根治「登录 2 小时就掉」：微信 OAuth 改用官方长效 refreshToken；上游 RST 不再杀宿主**

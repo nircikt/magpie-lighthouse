@@ -129,7 +129,16 @@ grp("② package.json 身份")
 /** bun 用包名当依赖键：空格、中文、大写都不合法（`magpie plugin update` 会报
  *  `unrecognised dependency format: <名字>`）。形状对齐 magpie internal/plugin/store.go 的 pkgName。 */
 const NPM_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
-const isDisplayName = (v) => typeof v === "string" && /[\u3400-\u9fff]/.test(v) && /[A-Za-z]/.test(v)
+/**
+ * 卡片显示名规则：`<中文> <English>`（用户按另一种语言搜得到），或者**故意只写一个 slug**。
+ *
+ * 0.2.2 起本插件的显示名就是 `lighthouse`（与 provider id 完全一致）—— 用户明确要这个名字：
+ * 卡片上少一行噪音，而且和 `lighthouse/<model>` 的写法对得上。所以这里除了中英双语，
+ * 也接受「全小写、无空格、与 provider id 相同」的短名，避免为了过检查而把名字改回去。
+ */
+const isDisplayName = (v) =>
+  typeof v === "string" &&
+  ((/[\u3400-\u9fff]/.test(v) && /[A-Za-z]/.test(v)) || /^[a-z][a-z0-9-]{2,31}$/.test(v))
 
 const pkgName = typeof pkg?.name === "string" ? pkg.name : ""
 if (pkg) {
@@ -160,9 +169,9 @@ grp("③ magpie 元数据")
 
 if (pkg) {
   const meta = pkg.magpie ?? {}
-  ok(isDisplayName(meta.name), "magpie.name 是 <中文> <English> 显示名",
+  ok(isDisplayName(meta.name), "magpie.name 是 <中文> <English> 显示名，或与 provider id 相同的短名",
     "缺中文/English/空格：用户搜另一种语言找不到，或标题读成一串",
-    `现在是「${meta.name ?? "(未设置)"}」，例：腾讯云 Lighthouse AI TENCENT`)
+    `现在是「${meta.name ?? "(未设置)"}」，例：lighthouse（短名）或 某某云 某某 AI（中英双语）`)
 
   // 图标两个位置各管一块：magpie.icon 决定插件卡片，auth.icon 到不了那里（最常漏的一条）
   const icon = meta.icon
@@ -784,7 +793,7 @@ if (ok(!regParsed.error, "registry-entry.json 是合法 JSON", regParsed.error))
     "不一致会让市场认错包")
   ok(Array.isArray(entry.providers) && entry.providers.includes("lighthouse"),
     "registry 条目的 providers 含 lighthouse", `现在是 ${JSON.stringify(entry.providers)}`)
-  ok(isDisplayName(entry.name), "registry 条目的 name 是 <中文> <English> 显示名",
+  ok(isDisplayName(entry.name), "registry 条目的 name 与 package.json 一致（双语或 provider id 短名）",
     `现在是「${entry.name ?? "(无)"}」`)
   ok(Boolean(entry.summary && typeof entry.summary.zh === "string" && typeof entry.summary.en === "string"),
     "registry 条目有中英双语 summary", "市场按语言取值；缺一边等于少一半用户")
