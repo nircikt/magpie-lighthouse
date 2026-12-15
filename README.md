@@ -1,15 +1,17 @@
 # magpie-lighthouse
 
-> `0.2.4` · provider id：`lighthouse`
+> `0.2.5` · provider id：`lighthouse`
 
 腾讯云 Lighthouse AI 的非官方 magpie / OpenCode 插件，支持扫码登录、自动续期和 9 个模型。与腾讯云官方无关。
 
 ```powershell
-magpie plugin add github:nircikt/magpie-lighthouse#0.2.4
+magpie plugin add github:nircikt/magpie-lighthouse#0.2.5
 magpie plugin login lighthouse
 magpie provider on lighthouse
 magpie provider test lighthouse
 ```
+
+从 0.2.3 升级后若模型被下架，运行一次 `magpie provider models lighthouse all`。
 
 更新保留现有登录；旧版 `Free` 模型名继续作为兼容别名，列表只显示模型本名。
 

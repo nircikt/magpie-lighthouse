@@ -22,8 +22,8 @@ export function parseQuota(payload, agent) {
   const end = quotaTime(quota.cycleEndTime)
   return {
     name: agent === "lighthouse" ? "Lighthouse 积分" : "OrcaTerm 月度积分（参考）",
-    used,
-    remaining: Math.max(0, quota.limitTotal - used),
+    used: quota.limitTotal > 0 ? (used / quota.limitTotal) * 100 : 0,
+    amount: used,
     limit: quota.limitTotal,
     unit: "积分",
     ...(startsAt === undefined ? {} : { startsAt }),

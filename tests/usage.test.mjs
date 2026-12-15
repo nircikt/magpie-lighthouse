@@ -21,8 +21,8 @@ const envelope = (entry = quota) => ({ code: 0, data: [entry], error: null })
 
 test("quota preserves fractional credits and parses the Beijing monthly reset", () => {
   const result = parseQuota(envelope(), "lighthouse")
-  assert.equal(result.used, 233.2965)
-  assert.equal(result.remaining, 766.7035)
+  assert.equal(result.used, 23.32965)
+  assert.equal(result.amount, 233.2965)
   assert.equal(result.limit, 1000)
   assert.equal(result.unit, "积分")
   assert.equal(result.startsAt, Date.parse("2026-12-01T00:00:00+08:00"))
@@ -44,7 +44,8 @@ test("missing, invalid or other-business quota never becomes a zero balance", ()
 
 test("spent credits and unpublished cycle dates are handled without invented dates", () => {
   const result = parseQuota(envelope({ ...quota, limitTotal: 1, cycleEndTime: "invalid", cycleStartTime: null }), "lighthouse")
-  assert.equal(result.remaining, 0)
+  assert.equal(result.used, 23329.65)
+  assert.equal(result.amount, 233.2965)
   assert.equal(result.resetsAt, undefined)
   assert.equal(result.startsAt, undefined)
 })
@@ -67,14 +68,15 @@ test("an unmapped Lighthouse business shows OrcaTerm only as a reference, never 
   __setHttpFetchForTest(async (_url, init) => {
     const agent = JSON.parse(init.body).agentId[0]
     agents.push(agent)
-    return Response.json(agent === "lighthouse" ? unmapped : envelope({ ...quota, agentIds: ["orcaterm"], limitTotal: 0 }))
+    return Response.json(agent === "lighthouse" ? unmapped : envelope({ ...quota, agentIds: ["orcaterm"] }))
   })
   const result = await usageHook()(AUTH)
   assert.deepEqual(agents, ["lighthouse", "orcaterm"])
   assert.equal(result.windows[0].display, "未公布独立额度")
   assert.equal(result.windows[0].limit, undefined)
   assert.equal(result.windows[1].name, "OrcaTerm 月度积分（参考）")
-  assert.equal(result.windows[1].remaining, 0)
+  assert.equal(result.windows[1].amount, 233.2965)
+  assert.equal(result.windows[1].used, 23.32965)
   assert.ok(result.windows.every((window) => window.aside === true))
 })
 
