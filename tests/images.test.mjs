@@ -92,7 +92,7 @@ test("模型门控：能收图的模型（kimi-k3 / deepseek-v4.1-flash）带 fi
 test("能力声明与门控一致：只有白名单模型 attachment=true", () => {
   const stat = staticModels()
   const prov = providerModels()
-  const visionNames = ["DeepSeek-V4.1-Flash Free", "Kimi-K3 Free"]
+  const visionNames = ["DeepSeek-V4.1-Flash", "Kimi-K3"]
   for (const [name, m] of Object.entries(stat)) {
     const should = visionNames.includes(name)
     assert.equal(m.attachment, should, `staticModels ${name}`)

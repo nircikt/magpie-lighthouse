@@ -209,63 +209,70 @@ export const TOOLS_BRIDGE = Object.freeze({
 const SPECS = Object.freeze([
   {
     id: "TokenHub/deepseek-v4-pro",
-    name: "Deepseek-V4-Pro Free",
+    name: "Deepseek-V4-Pro",
+    rate: 0.31,
     thinking: true,
     context: 128000,
     aliases: ["Deepseek-V4-Pro", "Deepseek-V4-Pro Free", "deepseek-v4-pro", "deepseek"],
   },
   {
     id: "TokenHub/deepseek-v4-flash",
-    name: "DeepSeek-V4-Flash Free",
+    name: "DeepSeek-V4-Flash",
+    rate: 0.06,
     thinking: false,
     context: 128000,
     aliases: ["DeepSeek-V4-Flash", "DeepSeek-V4-Flash Free", "deepseek-v4-flash", "deepseek-flash"],
   },
   {
     id: "TokenHub/deepseek-v4.1-flash",
-    name: "DeepSeek-V4.1-Flash Free",
+    name: "DeepSeek-V4.1-Flash",
+    rate: 0.06,
     thinking: false,
     context: 128000,
     aliases: ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash Free", "deepseek-v4.1-flash"],
   },
   {
     id: "TokenHub/glm-5.3",
-    name: "GLM-5.3 Free",
+    name: "GLM-5.3",
+    rate: 0.77,
     thinking: true,
     context: 200000,
     aliases: ["GLM-5.3", "GLM-5.3 Free", "glm-5.3", "glm"],
   },
   {
     id: "TokenHub/glm-5.3-flash",
-    name: "GLM-5.3-Flash Free",
+    name: "GLM-5.3-Flash",
+    rate: 0.08,
     thinking: false,
     context: 200000,
     aliases: ["GLM-5.3-Flash", "GLM-5.3-Flash Free", "glm-5.3-flash"],
   },
   {
     id: "TokenHub/glm-5.2",
-    name: "GLM-5.2 Free",
+    name: "GLM-5.2",
+    rate: 0.77,
     thinking: false,
     context: 200000,
     aliases: ["GLM-5.2", "GLM-5.2 Free", "glm-5.2"],
   },
   {
     id: "TokenHub/kimi-k3",
-    name: "Kimi-K3 Free",
+    name: "Kimi-K3",
+    rate: 1.61,
     thinking: false,
     context: 256000,
     aliases: ["Kimi-K3", "Kimi-K3 Free", "kimi-k3", "kimi", "moonshot"],
   },
   {
     id: "Hunyuan3/hy3",
-    name: "Hy3 Free",
+    name: "Hy3",
     thinking: true,
     context: 256000,
     aliases: ["Hy3", "Hy3 Free", "hy3", "hunyuan"],
   },
   {
     id: "Hunyuan3/hy4-preview",
-    name: "Hy4-preview Free",
+    name: "Hy4-preview",
     thinking: true,
     context: 256000,
     aliases: ["Hy4-preview", "Hy4-preview Free", "hy4-preview", "hy4"],
@@ -303,6 +310,7 @@ export function modelSpecs() {
     name: s.name,
     thinking: s.thinking,
     context: s.context,
+    ...(s.rate === undefined ? {} : { rate: s.rate }),
     aliases: [...s.aliases],
   }))
 }
@@ -364,6 +372,7 @@ export function staticModels() {
       id: spec.name,
       apiId: spec.id,
       name: spec.name,
+      ...(spec.rate === undefined ? {} : { rate: spec.rate }),
       // 只有实测确认能收图的模型才声明 attachment：
       //   · 能收：DeepSeek-V4.1-Flash、Kimi-K3（ref-dsh-proxy 实测出字且答对）
       //   · 收不了：GLM-5.3（非空 files 直接 400 `rejected by an internal MaaS component`）、
@@ -390,7 +399,7 @@ export function staticModels() {
  * 本 provider 全部 `toolcall: false`：上游**不执行**客户端工具，只回 `action:"review"`，
  * 工具由客户端在本机跑（SPEC §3）。声明 true 会让客户端把工具调用发出去然后等不到结果。
  */
-export function providerModels() {
+export function providerModels(rates = {}) {
   /** @type {Record<string, object>} */
   const out = {}
   for (const spec of SPECS) {
@@ -398,6 +407,7 @@ export function providerModels() {
     out[spec.name] = {
       id: spec.name,
       name: spec.name,
+      ...((rates[spec.id] ?? spec.rate) === undefined ? {} : { rate: rates[spec.id] ?? spec.rate }),
       api: {
         id: spec.id,
         url: BASE_V1,

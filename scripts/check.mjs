@@ -453,7 +453,7 @@ if (ctxSrc !== null && Object.keys(C).length > 0) {
   const blob = srcFiles.map((f) => readText(f) ?? "").join("\n")
   const ACTIONS = [
     ["OAuthIssueAccessToken", "换 access token（新链路续期也走它）"],
-    ["DescribeUserBillingStatus", "额度（hunyuan_ai 那一条）"],
+    ["/quota/getQuota", "官方积分额度"],
   ]
   for (const [action, what] of ACTIONS) {
     ok(blob.includes(action), `src/ 里出现 ${action}`, `${what} —— 丢了就是协议理解退步`)
@@ -610,14 +610,14 @@ function renderUpstreamTable() {
 }
 
 function renderModelTable() {
-  const lines = ["| 上游 model | 展示名 | 思考 | 上下文 |", "|---|---|---|---|"]
+  const lines = ["| 上游 model | 展示名 | 思考 | 上下文 | OrcaTerm 参考倍率 |", "|---|---|---|---|---|"]
   for (const s of specs ?? []) {
-    lines.push(`| \`${s.id}\` | ${s.name} | ${s.thinking ? "✓" : "—"} | \`${s.context}\` |`)
+    lines.push(`| \`${s.id}\` | ${s.name} | ${s.thinking ? "✓" : "—"} | \`${s.context}\` | ${s.rate === undefined ? "未公布" : `×${s.rate}`} |`)
   }
   return lines.join("\n")
 }
 
-const BLOCKS = { "upstream-table": renderUpstreamTable, "model-table": renderModelTable }
+const BLOCKS = { "model-table": renderModelTable }
 
 // ── ⑥ 文档一致性 ─────────────────────────────────────────────────────
 
@@ -705,27 +705,29 @@ if (readme !== null) {
   }
 
   // 免责与凭据面 —— 这三句是「用户读完知道自己在拿什么去换什么」的全部
+  const reference = readText(join(ROOT, "docs/REFERENCE.md")) ?? ""
+  const documentation = `${readme}\n${reference}`
   const mustSay = [
     { test: /非官方/.test(readme), name: "README 声明了「非官方插件」" },
     { test: /与腾讯云[^\n]{0,20}无关|和腾讯云[^\n]{0,20}无关/.test(readme), name: "README 声明了「与腾讯云无关」" },
     { test: /等同(整个)?腾讯云控制台登录态|等于(整个)?腾讯云控制台登录态/.test(readme),
       name: "README 写明 uin + skey 等同控制台登录态" },
-    { test: /__Secure-ot_session/.test(readme), name: "README 提到新一代凭据 __Secure-ot_session" },
-    { test: /OAuthIssueAccessToken/.test(readme), name: "README 提到换取方式 OAuthIssueAccessToken" },
-    { test: /仅\s*OrcaTerm|只有\s*OrcaTerm/.test(readme), name: "README 写明新链路权限面仅 OrcaTerm" },
-    { test: /权限面/.test(readme) && /有效期/.test(readme), name: "README 有两代凭据对比表（有效期 / 权限面两列）" },
-    { test: /X-OrcaTerm-Action/.test(readme) && /X-OrcaTerm-Bridge/.test(readme) && /X-OrcaTerm-Unsupported-Tools/.test(readme),
+    { test: /__Secure-ot_session/.test(documentation), name: "文档提到新一代凭据 __Secure-ot_session" },
+    { test: /OAuthIssueAccessToken/.test(documentation), name: "文档提到换取方式 OAuthIssueAccessToken" },
+    { test: /仅\s*OrcaTerm|只有\s*OrcaTerm/.test(documentation), name: "文档写明新链路权限面仅 OrcaTerm" },
+    { test: /权限面/.test(documentation) && /有效期/.test(documentation), name: "文档有两代凭据对比表（有效期 / 权限面两列）" },
+    { test: /X-OrcaTerm-Action/.test(documentation) && /X-OrcaTerm-Bridge/.test(documentation) && /X-OrcaTerm-Unsupported-Tools/.test(documentation),
       name: "README 的响应头小节覆盖三个 X-OrcaTerm-* 头" },
-    { test: /隐私/.test(readme), name: "README 有隐私说明" },
-    { test: /emphasisPrompt/.test(readme), name: "README 提到 emphasisPrompt 是未公开字段" },
-    { test: /action"?\s*:\s*"?review|action:"review"|review/.test(readme), name: "README 写明上游不执行工具、只发 review" },
+    { test: /隐私/.test(documentation), name: "文档有隐私说明" },
+    { test: /emphasisPrompt/.test(documentation), name: "文档提到 emphasisPrompt 是未公开字段" },
+    { test: /action"?\s*:\s*"?review|action:"review"|review/.test(documentation), name: "文档写明上游不执行工具、只发 review" },
     { test: /图片仅部分模型|部分模型支持图片|部分模型.*图片/.test(readme), name: "README 写明图片仅部分模型支持" },
-    { test: /协议会变|上游协议会变|接口会变/.test(readme), name: "README 写明上游协议会变" },
+    { test: /协议会变|上游协议会变|接口会变/.test(documentation), name: "文档写明上游协议会变" },
   ]
   for (const item of mustSay) ok(item.test, item.name, "读者看完这条才知道自己在换什么、丢什么")
 
   const CODES = ["NEED_UIN_AND_SKEY", "VERIFY_SKEY_UIN_FAILED", "429", "10050000"]
-  const missingCode = CODES.filter((c) => !readme.includes(c))
+  const missingCode = CODES.filter((c) => !documentation.includes(c))
   ok(missingCode.length === 0, "README 错误对照表覆盖四个错误码",
     `缺：${missingCode.join(", ") || "(无)"}`)
 
@@ -740,7 +742,7 @@ if (readme !== null) {
       }
     }
     if (envs.size > 0) {
-      const lost = [...envs].filter((name) => !readme.includes(name))
+      const lost = [...envs].filter((name) => !documentation.includes(name))
       ok(lost.length === 0, `${envs.size} 个 LIGHTHOUSE_* 环境变量都在 README 里提到`,
         `缺：${lost.join("、")}`, "在 README「硬限制与节流」里补一句，别让开关只存在于代码里")
     }

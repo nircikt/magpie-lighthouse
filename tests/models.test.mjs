@@ -47,15 +47,15 @@ const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 
 /** SPEC §2 的表，逐行抄下来当对照（写错这里就等于把 SPEC 改了）。 */
 const EXPECTED = [
-  ["TokenHub/deepseek-v4-pro", "Deepseek-V4-Pro Free", true, 128000],
-  ["TokenHub/deepseek-v4-flash", "DeepSeek-V4-Flash Free", false, 128000],
-  ["TokenHub/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash Free", false, 128000],
-  ["TokenHub/glm-5.3", "GLM-5.3 Free", true, 200000],
-  ["TokenHub/glm-5.3-flash", "GLM-5.3-Flash Free", false, 200000],
-  ["TokenHub/glm-5.2", "GLM-5.2 Free", false, 200000],
-  ["TokenHub/kimi-k3", "Kimi-K3 Free", false, 256000],
-  ["Hunyuan3/hy3", "Hy3 Free", true, 256000],
-  ["Hunyuan3/hy4-preview", "Hy4-preview Free", true, 256000],
+  ["TokenHub/deepseek-v4-pro", "Deepseek-V4-Pro", true, 128000],
+  ["TokenHub/deepseek-v4-flash", "DeepSeek-V4-Flash", false, 128000],
+  ["TokenHub/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", false, 128000],
+  ["TokenHub/glm-5.3", "GLM-5.3", true, 200000],
+  ["TokenHub/glm-5.3-flash", "GLM-5.3-Flash", false, 200000],
+  ["TokenHub/glm-5.2", "GLM-5.2", false, 200000],
+  ["TokenHub/kimi-k3", "Kimi-K3", false, 256000],
+  ["Hunyuan3/hy3", "Hy3", true, 256000],
+  ["Hunyuan3/hy4-preview", "Hy4-preview", true, 256000],
 ]
 
 test("模型表 = SPEC §2 的 9 行，一字不差", () => {
@@ -76,7 +76,7 @@ test("modelSpecs() 返回快照：改返回值不影响真表", () => {
   a[0].name = "tampered"
   a[0].aliases.push("tampered-alias")
   const b = modelSpecs()
-  assert.equal(b[0].name, "Deepseek-V4-Pro Free")
+  assert.equal(b[0].name, "Deepseek-V4-Pro")
   assert.equal(canonicalModelId("tampered-alias"), "tampered-alias", "别名表不能被调用方污染")
 })
 
@@ -184,10 +184,10 @@ test("displayModelId：反向映射；未知原样返回", () => {
     assert.equal(displayModelId(id), name)
     assert.equal(displayModelId(name), name)
   }
-  assert.equal(displayModelId("glm"), "GLM-5.3 Free", "别名也能反查到展示名")
-  assert.equal(displayModelId("glm-5.3"), "GLM-5.3 Free")
+  assert.equal(displayModelId("glm"), "GLM-5.3", "别名也能反查到展示名")
+  assert.equal(displayModelId("glm-5.3"), "GLM-5.3")
   assert.equal(displayModelId("gpt-5"), "gpt-5")
-  assert.equal(displayModelId(""), "DeepSeek-V4-Flash Free", "空值 → 默认模型的展示名")
+  assert.equal(displayModelId(""), "DeepSeek-V4-Flash", "空值 → 默认模型的展示名")
 })
 
 test("staticModels()：config 形状（modalities 数组 + tool_call 下划线）", () => {
@@ -203,7 +203,7 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
     assert.equal(m.reasoning, thinking)
     assert.equal(m.tool_call, false, "config 形状用 tool_call（下划线）")
     // 收图能力按白名单：只有实测能读图的模型才 true（见 context.mjs 的 VISION_MODEL_IDS）
-    const vision = ["DeepSeek-V4.1-Flash Free", "Kimi-K3 Free"].includes(name)
+    const vision = ["DeepSeek-V4.1-Flash", "Kimi-K3"].includes(name)
     assert.equal(m.attachment, vision, `${name} 的 attachment`)
     assert.deepEqual(
       m.modalities,
@@ -229,7 +229,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
     assert.equal(m.api.url, BASE_V1)
     assert.equal(m.status, "active")
     assert.equal(m.capabilities.reasoning, thinking)
-    const canSee = ["DeepSeek-V4.1-Flash Free", "Kimi-K3 Free"].includes(name)
+    const canSee = ["DeepSeek-V4.1-Flash", "Kimi-K3"].includes(name)
     assert.equal(m.capabilities.attachment, canSee, `${name} 的 attachment`)
     assert.equal(m.capabilities.toolcall, false, "provider 形状用 toolcall（无下划线）；上游不执行工具")
     assert.deepEqual(m.capabilities.input, {
@@ -248,17 +248,17 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
   }
 
   // SDK 留空 → 不该出现 api.npm
-  assert.equal(models["GLM-5.3 Free"].api.npm, undefined)
+  assert.equal(models["GLM-5.3"].api.npm, undefined)
 })
 
 test("两套 models 形状互不干扰（每次调用都是新对象）", () => {
   const a = staticModels()
-  a["GLM-5.3 Free"].limit.context = 1
-  assert.equal(staticModels()["GLM-5.3 Free"].limit.context, 200000)
+  a["GLM-5.3"].limit.context = 1
+  assert.equal(staticModels()["GLM-5.3"].limit.context, 200000)
 
   const b = providerModels()
-  b["Hy3 Free"].capabilities.toolcall = true
-  assert.equal(providerModels()["Hy3 Free"].capabilities.toolcall, false)
+  b["Hy3"].capabilities.toolcall = true
+  assert.equal(providerModels()["Hy3"].capabilities.toolcall, false)
 })
 
 test("package.json 的 magpie 元数据与源码一致", () => {
@@ -280,7 +280,7 @@ test("上下文声明：默认用每模型实测值，LIGHTHOUSE_CONTEXT_TOKENS 
   assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
   // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
   const stat = staticModels()
-  assert.equal(stat["Deepseek-V4-Pro Free"].limit.context, 128000)
-  assert.equal(stat["GLM-5.3 Free"].limit.context, 200000)
-  assert.equal(stat["Kimi-K3 Free"].limit.context, 256000)
+  assert.equal(stat["Deepseek-V4-Pro"].limit.context, 128000)
+  assert.equal(stat["GLM-5.3"].limit.context, 200000)
+  assert.equal(stat["Kimi-K3"].limit.context, 256000)
 })

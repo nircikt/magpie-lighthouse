@@ -1,159 +1,122 @@
-// tests/usage.test.mjs —— 额度钩子（纯单元，不联网）
-//
-// 守三条：
-//   1. 钩子**不发网络请求**：静态返回「免费」text 窗口（0.3.0 起，见 usage.mjs 头注释的崩溃根因）
-//   2. 未登录也返回同一个窗口 —— 它是产品事实，不是账号状态
-//   3. parseBilling / billingHeaders / csrfCode 作为纯函数仍然正确（它们描述的是上游契约，
-//      将来若要恢复真实额度查询，这些是现成的积木）
-
 import { afterEach, test } from "node:test"
-import { __setHttpFetchForTest } from "../src/net.mjs"
 import assert from "node:assert/strict"
+import { __setHttpFetchForTest } from "../src/net.mjs"
+import { parseQuota, QUOTA_URL, usageHook } from "../src/hooks/usage.mjs"
 
-import { billingEndpoint, billingHeaders, csrfCode, parseBilling, usageHook, FREE_DISPLAY } from "../src/hooks/usage.mjs"
-import { CAPI_URL, OAUTH_BASE } from "../src/context.mjs"
+afterEach(() => __setHttpFetchForTest(null))
 
-const realFetch = globalThis.fetch
+const AUTH = { access: "test-access", metadata: { kind: "oauth" } }
+const COOKIE_AUTH = { access: "uin=o1; skey=test-key", metadata: { kind: "cookie" } }
+const unmapped = { code: "10070100", message: "未找到agent对应的业务，请配置后使用" }
+const quota = {
+  usedInput: 230.6574,
+  usedOutput: 2.6391,
+  limitTotal: 1000,
+  cycleType: "month",
+  cycleStartTime: "2026-12-01 00:00:00",
+  cycleEndTime: "2026-12-31 23:59:59",
+  agentIds: ["lighthouse"],
+}
+const envelope = (entry = quota) => ({ code: 0, data: [entry], error: null })
 
-afterEach(() => {
-  globalThis.fetch = realFetch
-  __setHttpFetchForTest(null)
+test("quota preserves fractional credits and parses the Beijing monthly reset", () => {
+  const result = parseQuota(envelope(), "lighthouse")
+  assert.equal(result.used, 233.2965)
+  assert.equal(result.remaining, 766.7035)
+  assert.equal(result.limit, 1000)
+  assert.equal(result.unit, "积分")
+  assert.equal(result.startsAt, Date.parse("2026-12-01T00:00:00+08:00"))
+  assert.equal(result.resetsAt, Date.parse("2027-01-01T00:00:00+08:00"))
+  assert.equal(result.aside, undefined)
 })
 
-/** 造一份 BillingStatus 响应 */
-function billingResponse(stats, extra = {}) {
-  return { data: { Response: { usageStats: stats, ...extra } } }
-}
-
-/** 把两层网络都拦住：httpFetch 注入点 + globalThis.fetch，任何一条被调用都算失败 */
-function guardNetwork() {
-  const hits = { httpFetch: 0, fetch: 0 }
-  __setHttpFetchForTest(async () => {
-    hits.httpFetch += 1
-    return new Response("{}", { status: 200 })
-  })
-  globalThis.fetch = async () => {
-    hits.fetch += 1
-    return new Response("{}", { status: 200 })
+test("missing, invalid or other-business quota never becomes a zero balance", () => {
+  for (const payload of [null, {}, unmapped, { code: 500, data: [quota] }, { ...envelope(), error: {} }]) {
+    assert.equal(parseQuota(payload, "lighthouse"), null)
   }
-  return hits
-}
-
-const COOKIE_CREDS = {
-  type: "success",
-  access: "uin=o1234567890; skey=AbCdEf123456",
-  refresh: "uin=o1234567890; skey=AbCdEf123456",
-  expires: 0,
-  accountId: "控制台号",
-  uid: "o1234567890",
-  metadata: { kind: "cookie", uin: "o1234567890", skey: "AbCdEf123456" },
-}
-
-const OAUTH_CREDS = {
-  type: "success",
-  access: "eyJhbGciOiJIUzI1NiJ9.cGF5bG9hZA.c2ln",
-  refresh: "eyJhbGciOiJIUzI1NiJ9.cGF5bG9hZA.c2ln",
-  expires: 0,
-  accountId: "扫码号",
-  uid: "openid-1",
-  metadata: { kind: "oauth", openid: "openid-1" },
-}
-
-// ── 钩子契约 ───────────────────────────────────────────────────────────────
-
-test("usageHook：返回 { windows: [...] } 的 text 窗口，display 是「免费」且不编数字", async () => {
-  const report = await usageHook()(COOKIE_CREDS)
-  assert.deepEqual(Object.keys(report), ["windows"], "必须是 { windows: [...] } 形状（裸数组会被当成没配额度）")
-  const windows = report.windows
-  assert.equal(windows.length, 1)
-  const w = windows[0]
-  assert.equal(w.display, FREE_DISPLAY)
-  assert.match(w.display, /免费/)
-  assert.equal(w.name, "AI 问答")
-  // aside: true = 纯文字窗格；没有 limit / unit —— 有就会渲染成「x / y」的数字进度条
-  assert.equal(w.aside, true)
-  assert.equal(w.limit, undefined)
-  assert.equal(w.unit, undefined)
+  assert.equal(parseQuota(envelope(), "orcaterm"), null)
+  for (const key of ["limitTotal", "usedInput", "usedOutput"]) {
+    for (const value of [undefined, null, "", "1000", -1, NaN, Infinity]) {
+      assert.equal(parseQuota(envelope({ ...quota, [key]: value }), "lighthouse"), null)
+    }
+  }
 })
 
-test("usageHook：不发任何网络请求（httpFetch 与 globalThis.fetch 都不许碰）", async () => {
-  const hits = guardNetwork()
-  await usageHook()(COOKIE_CREDS)
-  await usageHook()(OAUTH_CREDS)
-  await usageHook()(null)
-  assert.equal(hits.httpFetch, 0, "httpFetch 被调用了 —— 这是 0.3.0 前导致宿主崩溃的那条路径")
-  assert.equal(hits.fetch, 0)
+test("spent credits and unpublished cycle dates are handled without invented dates", () => {
+  const result = parseQuota(envelope({ ...quota, limitTotal: 1, cycleEndTime: "invalid", cycleStartTime: null }), "lighthouse")
+  assert.equal(result.remaining, 0)
+  assert.equal(result.resetsAt, undefined)
+  assert.equal(result.startsAt, undefined)
 })
 
-test("usageHook：未登录 / 空参 / 非对象 → 同一个窗口（产品事实，不依赖账号）", async () => {
-  const expected = (await usageHook()(COOKIE_CREDS)).windows
-  assert.deepEqual((await usageHook()(null)).windows, expected)
-  assert.deepEqual((await usageHook()(undefined)).windows, expected)
-  assert.deepEqual((await usageHook()({ type: "success" })).windows, expected)
-  assert.deepEqual((await usageHook()("nope")).windows, expected)
-})
-
-test("usageHook：入参是 getAuth() 函数也认，且不调用它（钩子不需要凭据）", async () => {
-  let called = 0
-  const windows = await usageHook()(async () => {
-    called += 1
-    return COOKIE_CREDS
+test("usage reads its exact agent and sends the official OAuth header", async () => {
+  __setHttpFetchForTest(async (url, init) => {
+    assert.equal(url, QUOTA_URL)
+    assert.deepEqual(JSON.parse(init.body), { agentId: ["lighthouse"] })
+    assert.equal(init.headers.authorization, "Bearer test-access")
+    assert.equal(init.headers["x-product"], "orcaterm")
+    assert.equal(init.headers.cookie, undefined)
+    assert.ok(init.signal instanceof AbortSignal)
+    return Response.json(envelope())
   })
-  assert.equal(called, 0, "钩子不该解析凭据 —— 解析凭据 = 多一个炸点，而这里用不上")
-  assert.equal(windows.windows[0].display, FREE_DISPLAY)
+  assert.deepEqual(await usageHook()(async () => AUTH), { windows: [parseQuota(envelope(), "lighthouse")] })
 })
 
-test("usageHook：getAuth() 抛错也不影响（凭据来源与钩子解耦）", async () => {
-  const report = await usageHook()(async () => {
-    throw new Error("not signed in")
+test("an unmapped Lighthouse business shows OrcaTerm only as a reference, never a routing limit", async () => {
+  const agents = []
+  __setHttpFetchForTest(async (_url, init) => {
+    const agent = JSON.parse(init.body).agentId[0]
+    agents.push(agent)
+    return Response.json(agent === "lighthouse" ? unmapped : envelope({ ...quota, agentIds: ["orcaterm"], limitTotal: 0 }))
   })
-  assert.equal(report.windows[0].display, FREE_DISPLAY)
+  const result = await usageHook()(AUTH)
+  assert.deepEqual(agents, ["lighthouse", "orcaterm"])
+  assert.equal(result.windows[0].display, "未公布独立额度")
+  assert.equal(result.windows[0].limit, undefined)
+  assert.equal(result.windows[1].name, "OrcaTerm 月度积分（参考）")
+  assert.equal(result.windows[1].remaining, 0)
+  assert.ok(result.windows.every((window) => window.aside === true))
 })
 
-// ── 上游契约的纯函数（描述 DescribeUserBillingStatus 的形状，恢复真实查询时的积木）──────
-
-test("parseBilling：只取 hunyuan_ai，单位「次」", () => {
-  const [w] = parseBilling(
-    billingResponse([
-      { feature: "session_share", quotaLimit: "999", quotaUsed: "1" },
-      { feature: "hunyuan_ai", quotaLimit: "100", quotaUsed: "20" },
-    ]),
-  )
-  assert.deepEqual(w, { name: "AI 问答", used: 20, remaining: 80, limit: 100, unit: "次" })
+test("cookie credentials keep cookie auth on the quota endpoint", async () => {
+  __setHttpFetchForTest(async (_url, init) => {
+    assert.equal(init.headers.cookie, "uin=o1; skey=test-key")
+    assert.equal(init.headers.authorization, undefined)
+    return Response.json(envelope())
+  })
+  assert.equal((await usageHook()(COOKIE_AUTH)).windows[0].limit, 1000)
 })
 
-test("parseBilling：quotaLimit 不是有限数 → 不收（宁可空也不编上限）", () => {
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaLimit: "abc", quotaUsed: 1 }])), [])
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaUsed: 1 }])), [])
-  assert.deepEqual(parseBilling(null), [])
-  assert.deepEqual(parseBilling({}), [])
+test("network failures, partial bodies, malformed JSON and vendor errors stay unknown", async () => {
+  for (const response of [
+    () => { throw new Error("socket hang up") },
+    () => new Response(new ReadableStream({ start(controller) { controller.error(new Error("body reset")) } })),
+    () => new Response("not JSON"),
+    () => Response.json(envelope(), { status: 503 }),
+    () => Response.json({ code: 500, message: "NEED_UIN_AND_SKEY" }),
+    () => Response.json({ ...unmapped, message: "额度不足" }),
+  ]) {
+    let requests = 0
+    __setHttpFetchForTest(async () => { requests += 1; return response() })
+    const result = await usageHook()(AUTH)
+    assert.deepEqual(result, { windows: [{ name: "Lighthouse 积分", display: "额度未知", aside: true }] })
+    assert.equal(requests, 1)
+  }
 })
 
-test("parseBilling：没有 hunyuan_ai 这条 → 空数组（不拿别的 feature 充数）", () => {
-  assert.deepEqual(parseBilling(billingResponse([{ feature: "session_share", quotaLimit: 10, quotaUsed: 3 }])), [])
+test("a failed reference read preserves the independently unpublished Lighthouse status", async () => {
+  __setHttpFetchForTest(async (_url, init) => {
+    if (JSON.parse(init.body).agentId[0] === "lighthouse") return Response.json(unmapped)
+    throw new Error("network unavailable")
+  })
+  const result = await usageHook()(AUTH)
+  assert.equal(result.windows.length, 1)
+  assert.equal(result.windows[0].display, "未公布独立额度")
 })
 
-test("parseBilling：用超了 remaining 也不为负", () => {
-  const [window] = parseBilling(billingResponse([{ feature: "hunyuan_ai", quotaLimit: 10, quotaUsed: 13 }]))
-  assert.equal(window.used, 13)
-  assert.equal(window.remaining, 0)
-  assert.equal(window.unit, "次")
-})
-
-test("billingEndpoint/billingHeaders：链路决定域名与凭据位置", () => {
-  const cookie = { kind: "cookie", token: "", uin: "o1", skey: "s1", p_uin: "", p_skey: "" }
-  const oauth = { kind: "oauth", token: "tok", uin: "", skey: "", p_uin: "", p_skey: "" }
-
-  assert.ok(billingEndpoint(cookie, 1).startsWith(CAPI_URL))
-  assert.ok(billingEndpoint(cookie, 1).endsWith("&t=1"))
-  assert.ok(billingEndpoint(oauth, 1).startsWith(`${OAUTH_BASE}/cgi/api`))
-  assert.equal(billingHeaders(cookie, 1).cookie, "uin=o1; skey=s1")
-  assert.equal(billingHeaders(oauth, 1).cookie, "ot_session=tok")
-  assert.equal(billingHeaders(oauth, 1)["x-csrfcode"], undefined) // JWT 链路不需要 csrf
-})
-
-test("csrfCode：djb2 低 31 位（十进制字符串）", () => {
-  assert.equal(csrfCode(""), "")
-  assert.match(csrfCode("AbCdEf123456"), /^\d+$/)
-  assert.equal(csrfCode("abc"), csrfCode("abc"))
+test("missing credentials and a rejected getter do not send requests", async () => {
+  __setHttpFetchForTest(async () => assert.fail("must not send a request"))
+  for (const input of [null, undefined, {}, () => { throw new Error("not signed in") }]) {
+    assert.equal((await usageHook()(input)).windows[0].display, "未登录")
+  }
 })

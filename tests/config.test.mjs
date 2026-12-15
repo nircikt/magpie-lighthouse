@@ -4,12 +4,15 @@
 // 早版本是整体覆盖，结果用户每改一次设置、插件重启就把他改的 limit/开关全冲掉，
 // 看起来像「设置存不住」。所以每条合并规则都单独钉一个测试。
 
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 import assert from "node:assert/strict"
 
 import { configHook, mergeModels } from "../src/hooks/config.mjs"
 import { modelsHook } from "../src/hooks/models.mjs"
 import { staticModels } from "../src/context.mjs"
+import { __setHttpFetchForTest } from "../src/net.mjs"
+
+afterEach(() => __setHttpFetchForTest(null))
 
 /**
  * 纯语义测试用的小默认表：名字故意取成 context 认不出的中性词，
@@ -107,9 +110,9 @@ test("mergeModels：真实表 —— 用 wire id / 别名当键都归一成展�
   })
 
   assert.equal(Object.keys(merged).length, 9)
-  assert.equal(merged["GLM-5.3 Free"].limit.context, 1234)
-  assert.equal(merged["GLM-5.3 Free"].limit.output, 42) // 第二个键命中的是同一条，字段合并
-  assert.equal(merged["GLM-5.3 Free"].apiId, "TokenHub/glm-5.3")
+  assert.equal(merged["GLM-5.3"].limit.context, 1234)
+  assert.equal(merged["GLM-5.3"].limit.output, 42)
+  assert.equal(merged["GLM-5.3"].apiId, "TokenHub/glm-5.3")
   assert.equal(merged["TokenHub/glm-5.3"], undefined)
 })
 
@@ -131,8 +134,8 @@ test("configHook：空 cfg 也能声明出 9 个模型（未登录时就看这�
   assert.equal(provider.api, "https://lightai.cloud.tencent.com/assistant")
   assert.equal(provider.npm, undefined)
   assert.equal(Object.keys(provider.models).length, 9)
-  assert.ok(provider.models["GLM-5.3 Free"])
-  assert.equal(provider.models["GLM-5.3 Free"].apiId, "TokenHub/glm-5.3")
+  assert.ok(provider.models["GLM-5.3"])
+  assert.equal(provider.models["GLM-5.3"].apiId, "TokenHub/glm-5.3")
 })
 
 test("configHook：已有配置只补缺，用户改过的名字与 limit 不被覆盖", async () => {
@@ -150,8 +153,8 @@ test("configHook：已有配置只补缺，用户改过的名字与 limit 不被
   assert.equal(provider.name, "我自己起的名字")
   assert.equal(provider.api, "https://lightai.cloud.tencent.com/assistant")
   assert.equal(Object.keys(provider.models).length, 9)
-  assert.equal(provider.models["GLM-5.3 Free"].limit.context, 555)
-  assert.equal(provider.models["GLM-5.3 Free"].limit.output, 8096) // 缺的字段被补上
+  assert.equal(provider.models["GLM-5.3"].limit.context, 555)
+  assert.equal(provider.models["GLM-5.3"].limit.output, 8096)
 })
 
 test("configHook：跑两遍是幂等的（不重复、不丢用户值）", async () => {
@@ -161,7 +164,7 @@ test("configHook：跑两遍是幂等的（不重复、不丢用户值）", asyn
   await hook(cfg)
 
   assert.equal(Object.keys(cfg.provider.lighthouse.models).length, 9)
-  assert.equal(cfg.provider.lighthouse.models["Hy3 Free"].limit.context, 77)
+  assert.equal(cfg.provider.lighthouse.models["Hy3"].limit.context, 77)
 })
 
 test("configHook：null / 非对象 cfg 不抛（钩子会被各种时机调用）", async () => {
@@ -173,10 +176,11 @@ test("configHook：null / 非对象 cfg 不抛（钩子会被各种时机调用�
 // models.mjs 没有单独的测试文件（本次只允许建三个），放在这里一起守：
 // 「未登录时也能列出 9 个模型」是 SPEC 铁律 1。
 test("modelsHook：未登录也返回 9 个模型，且是 Model 形状（toolcall 无下划线）", async () => {
+  __setHttpFetchForTest(async () => Response.json({}))
   const models = await modelsHook()(async () => null)
 
   assert.equal(Object.keys(models).length, 9)
-  const one = models["GLM-5.3 Free"]
+  const one = models["GLM-5.3"]
   assert.equal(one.api.id, "TokenHub/glm-5.3")
   assert.equal(one.capabilities.toolcall, false)
   assert.equal(one.tool_call, undefined)
