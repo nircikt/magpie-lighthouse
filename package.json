@@ -1,6 +1,6 @@
 {
   "name": "magpie-lighthouse",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Tencent Cloud Lighthouse AI for magpie / OpenCode: QR sign-in, automatic token refresh, 9 models, official credit usage and reference model multipliers.",
   "type": "module",
   "main": "./index.mjs",
@@ -8,6 +8,7 @@
   "files": [
     "index.mjs",
     "src",
+    "tests",
     "README.md",
     "docs",
     "CHANGELOG.md",

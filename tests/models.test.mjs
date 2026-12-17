@@ -7,7 +7,7 @@
 //   · displayModelId 反向；未知原样返回
 //   · staticModels()（modalities 数组 + tool_call 下划线）与
 //     providerModels()（capabilities.input 对象 + toolcall 无下划线）**形状不能混**
-//   · 常量：CHAT_URL 带全参数、上限、裁剪阈值、限流间隔、工具桥映射
+//   · 常量：CHAT_URL 带全参数、上限、裁剪阈值、限流间隔
 //   · ICON 是 data:image/png;base64 的合法 PNG，且 ≤1MB
 //   · package.json 的 magpie 元数据与源码一致
 //
@@ -35,7 +35,6 @@ import {
   TRIM_TARGET_CHARS,
   KEEP_RECENT_MESSAGES,
   MIN_REQUEST_INTERVAL_MS,
-  TOOLS_BRIDGE,
   modelSpecs,
   canonicalModelId,
   displayModelId,
@@ -101,20 +100,6 @@ test("常量：对话 URL 必须带全参数（csrfCode 空值也要带）", () 
   assert.equal(TRIM_TARGET_CHARS, 100_000)
   assert.equal(KEEP_RECENT_MESSAGES, 8)
   assert.equal(MIN_REQUEST_INTERVAL_MS, 6000, "10 次/分钟 → 6000ms")
-})
-
-test("工具桥：safe 只开 Bash/WebFetch，all 再加三个 remote_*", () => {
-  assert.deepEqual(Object.keys(TOOLS_BRIDGE.safe).sort(), ["Bash", "WebFetch"])
-  assert.deepEqual(Object.keys(TOOLS_BRIDGE.all).sort(), ["Bash", "Grep", "Read", "WebFetch", "Write"])
-  assert.equal(TOOLS_BRIDGE.safe.Bash, "execute_command")
-  assert.equal(TOOLS_BRIDGE.safe.WebFetch, "fetch")
-  assert.equal(TOOLS_BRIDGE.all.Read, "remote_read")
-  assert.equal(TOOLS_BRIDGE.all.Write, "remote_write")
-  assert.equal(TOOLS_BRIDGE.all.Grep, "remote_grep")
-  // all ⊇ safe
-  for (const [name, upstream] of Object.entries(TOOLS_BRIDGE.safe)) {
-    assert.equal(TOOLS_BRIDGE.all[name], upstream)
-  }
 })
 
 test("ICON 是合法的 data:image/* data URI，且 ≤1MB", () => {
@@ -228,6 +213,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
     assert.equal(m.api.id, id, "api.id 必须是 wire id，漏了 magpie 会拿展示名当模型 id")
     assert.equal(m.api.url, BASE_V1)
     assert.equal(m.status, "active")
+    assert.equal(m.toolcall, false, "provider 顶层也要显式 false（不同宿主读的位置不一样）")
     assert.equal(m.capabilities.reasoning, thinking)
     const canSee = ["DeepSeek-V4.1-Flash", "Kimi-K3"].includes(name)
     assert.equal(m.capabilities.attachment, canSee, `${name} 的 attachment`)
@@ -239,7 +225,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
       video: false,
       pdf: false,
     }, "五个模态键必须写全，漏一个等于「厂商未表态」")
-    assert.deepEqual(m.capabilities.output, { text: true })
+    assert.deepEqual(m.capabilities.output, { text: true, image: false, audio: false, video: false, pdf: false })
     assert.equal(m.limit.context, context)
     assert.equal(m.limit.output, MAX_TOKENS_CAP)
     // 形状不能混：provider 形状里没有 modalities / tool_call

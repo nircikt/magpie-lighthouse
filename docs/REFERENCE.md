@@ -38,7 +38,7 @@
 ### 同一后端的其他 provider
 
 腾讯云的 AI 对话后端（`lightai.cloud.tencent.com`）是**多产品共用**的，只靠 `?name=` 区分产品线。
-下面三个插件和本插件共用同一后端、同一套鉴权、同一个额度池（`hunyuan_ai` 1000 次/月），
+（历史结论，已被 0.2.4 官方积分接口调查取代）下面三个插件和本插件共用同一后端、同一套鉴权、同一个额度池（`hunyuan_ai` 1000 次/月），
 **可以同时安装**，各自是独立的 provider 卡片：
 
 | provider | 插件 | 安装 |
@@ -84,7 +84,7 @@
 - **旧 id 不暴露**：`qwen3` / `deepseek-reasoner` / `kimi-latest` / `hunyuan-turbos` 在界面上
   选不到。它们在上游可能还能打，但那是绕过产品 UI 调用，判定异常的风险归调用方 —— 所以
   `config` 钩子会把它们从用户配置里**删掉**，其余未知条目原样保留。
-- 额度是**单一池**：9 个模型共用账号的 `hunyuan_ai` 额度，不按模型区分。
+- （历史结论，已被 0.2.4 取代）额度是**单一池**：9 个模型共用账号的 `hunyuan_ai` 额度，不按模型区分。
 
 ---
 
@@ -258,12 +258,10 @@ magpie provider test lighthouse          # 出字验证
 | `X-OrcaTerm-Action` | `ask` | **上游在反问**（例如「是否按这个思路开始执行？」），这不是最终答案 |
 | | `review` | 上游请求执行工具，工具本身由客户端在本机跑 |
 | | `done` | 正常终答 |
-| `X-OrcaTerm-Bridge` | `off` / `safe` / `all` | 本次请求实际生效的工具桥档位 |
-| `X-OrcaTerm-Unsupported-Tools` | 逗号分隔的工具名 | 客户端给了、但上游没有对应原生工具的工具名，如实列出 |
 
 > **关于 `X-OrcaTerm-*` 这个前缀**：它读的是上游回的 `x-orcaterm-action`，是**上游（共用后端）**
 > 的头名，不是本插件的标识。改名需要同步 `src/wire.mjs`、`src/hooks/loader.mjs` 与一批测试，
-> 而收益为零（客户端本来就靠这两个名字兼容 orcaterm 版本）。所以**头名沿用 `X-OrcaTerm-*`**，
+> 而收益为零（客户端本来就靠这个名字兼容 orcaterm 版本）。所以**头名沿用 `X-OrcaTerm-Action`**，
 > 只在这里说明清楚：看到 `OrcaTerm` 三个字不代表请求打到了 orcaterm 产品线。
 
 客户端看到 `X-OrcaTerm-Action: ask` 就该继续对话，而不是把这一轮当答案收下 ——
@@ -275,7 +273,7 @@ magpie provider test lighthouse          # 出字验证
 
 实测（2026-12-02，真实控制台 cookie）：`lightai.cloud.tencent.com` 后端挂了 **4 个可用 agent** ——
 `lighthouse`（本插件主产品线）、`orcaterm`、`cvm`、`ssl`。它们共用同一后端、同一份账号凭据、
-**同一个额度池**（`hunyuan_ai` 1000 次/月），所以接入四个入口**不会让额度翻倍**；
+（历史结论，已被 0.2.4 取代）**同一个额度池**（`hunyuan_ai` 1000 次/月），所以接入四个入口**不会让额度翻倍**；
 价值在于限流撞墙（10 次/分）时换一个入口能立刻再打。
 
 **用法 —— 模型 id 前缀**（大小写不敏感）：
@@ -318,8 +316,8 @@ magpie provider test lighthouse          # 出字验证
 
 | 变量 | 作用 |
 |---|---|
-| `LIGHTHOUSE_TOOLS_BRIDGE` | 工具桥档位：`off` / `safe`（默认）/ `all`。`all` 的语义见第 9 节第 2 条 |
 | `LIGHTHOUSE_MIN_INTERVAL_MS` | 覆盖同账号最小间隔（排查限流时用，调小等于主动撞 429） |
+| `LIGHTHOUSE_BURST` | 节流桶容量（默认 1 = 严格按间隔发）。调大等于允许突发，超过 10 次/分钟会 429 |
 | `LIGHTHOUSE_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
 | `LIGHTHOUSE_TRANSPORT` | `https`（默认）= `node:https` 直连；`fetch` = 退回全局 fetch + 临时剥代理变量 |
 | `LIGHTHOUSE_DIRECT_FETCH` | 只对 `LIGHTHOUSE_TRANSPORT=fetch` 生效：设 `0` 关掉「剥代理」 |
@@ -377,13 +375,9 @@ HTTP 200 在这里不代表成功。`signIn` 标记走响应头 `x-magpie-sign-i
    是否 100% 被接受未复测（`uin`+`skey` cookie 一定可以 —— 那是控制台级会话）。
 3. **`X-OrcaTerm-*` 响应头名沿用**，见第 6 节的说明。头名是上游的，不是本插件的标识。
 4. **上游不执行工具**。它只会发 `action:"review"` 请求执行，工具本身永远在客户端本机跑。
-   所以「工具调用」在本插件里是**协议翻译**，不是能力。
-5. **工具桥 `all` 档作用于远端主机，不等于本地**。上游的原生工具名是 `remote_read` /
-   `remote_write` / `remote_grep`，操作的是上游连着的那台服务器的文件，不是调用方本机。
-   拿本地路径试会得到「文件不存在」—— 那是行为正确，不是 bug。默认档位是 `safe`
-   （只桥 `Bash` → `execute_command`、`WebFetch` → `fetch`），由 `LIGHTHOUSE_TOOLS_BRIDGE` 控制。
-   ⚠ lighthouse 产品线下这几个原生工具指向哪台主机**未实测**。
-6. **图片仅部分模型支持**：白名单沿用同一后端的实测结论（`DeepSeek-V4.1-Flash` 与 `Kimi-K3`
+   所以「工具调用」在本插件里是**协议翻译**，不是能力。本插件**不做工具桥**：
+   客户端传进来的 `tools` 一律忽略，不注入提示词、不透出桥接头。
+5. **图片仅部分模型支持**：白名单沿用同一后端的实测结论（`DeepSeek-V4.1-Flash` 与 `Kimi-K3`
    能正确读出图里的文字），**未在 lighthouse 下逐模型复测**（`kimi-k3` 的文字能力已在 0.2.0 复测，识图未复测）。
    其余模型 `attachment: false` —— 尤其 **GLM-5.3 收到非空 `files` 直接 400**
    （`rejected by an internal MaaS component`），**Hy3 收下但没视觉**（同一张图两次答不同结果）。
@@ -391,13 +385,13 @@ HTTP 200 在这里不代表成功。`signIn` 标记走响应头 `x-magpie-sign-i
    图片必须以 **base64 data URI** 提供（`data:image/png;base64,…`）；远端 URL 不会被发送，
    因为上游只认 `files[].bytes`，不认 `uri`。服务端限制：单张 10 MB、最多 10 张、总量 50 MB，
    MIME 仅 png / jpeg / webp / gif。
-7. **协议会变**。这是未公开接口，没有版本承诺，改版即瘫，只能靠测试和 `scripts/probe.mjs` 对齐。
-8. **`emphasisPrompt` 是未公开字段**。它是目前唯一能压过出厂人设的槽位；一旦上游改掉它，
+6. **协议会变**。这是未公开接口，没有版本承诺，改版即瘫，只能靠测试和 `scripts/probe.mjs` 对齐。
+7. **`emphasisPrompt` 是未公开字段**。它是目前唯一能压过出厂人设的槽位；一旦上游改掉它，
    表现为「系统提示词不生效」。兜底是把 system 拼进 `input.input` 前缀，但那只是用户输入，
    权重完全不同。
-9. **反问会被当成终答**（如果客户端不看 `X-OrcaTerm-Action`）。协议层已经透出，行为层看客户端。
-10. **`code: 429` 与 `code: 10050000` 的 `code` 可能是字符串**。判据一律宽容解析，两种形态都认。
-11. **上游没有模型列表接口**。9 个模型是静态注册表，新增模型得改代码。
+8. **反问会被当成终答**（如果客户端不看 `X-OrcaTerm-Action`）。协议层已经透出，行为层看客户端。
+9. **`code: 429` 与 `code: 10050000` 的 `code` 可能是字符串**。判据一律宽容解析，两种形态都认。
+10. **上游没有模型列表接口**。9 个模型是静态注册表，新增模型得改代码。
 
 ---
 
@@ -431,7 +425,7 @@ node scripts/probe.mjs            # 拿真凭据打一发上游（要自己给 c
 模型数 = 9、README 的两张表与源码逐字一致、版本号三处一致、实测日期与未验证标注还在、
 敏感信息扫描。抽不到值就是失败，没有默认值兜底 —— 这是它唯一值得存在的地方。
 
-它查不到的三件事：真凭据打一次上游、429 真实命中、工具桥 `all` 档的远端语义。
+它查不到的三件事：真凭据打一次上游、429 真实命中、宿主是否仍按 `toolcall:false` 不发工具。
 
 目录（改哪块看哪个文件）：
 

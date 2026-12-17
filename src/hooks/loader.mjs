@@ -55,11 +55,10 @@ import { appendFileSync } from "node:fs"
 import {
   BASE_V1,
   CHAT_URL,
-  CONTEXT_CHARS_LIMIT,
   DEFAULT_MODEL,
   MAX_TOKENS_CAP,
   MIN_REQUEST_INTERVAL_MS,
-  TOOLS_BRIDGE,
+  TRIM_THRESHOLD_CHARS,
   canonicalModelId,
   newConversationId,
   agentFor,
@@ -67,7 +66,7 @@ import {
   DEFAULT_AGENT,
 } from "../context.mjs"
 import { toUpstreamBody, trimTranscript } from "../body.mjs"
-import { collectCompletion, translateSse } from "../wire.mjs"
+import { collectCompletion, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
@@ -185,13 +184,15 @@ export function credentialOf(auth) {
     else if (meta.uin && meta.skey) kind = "cookie"
     else {
       const pair = parseCookiePair(access)
-      kind = pair?.uin && pair.skey ? "cookie" : access ? "oauth" : ""
+      // 只有 JWT 才按 Bearer 发；残缺 cookie（只有 skey / 只有 uin）不能猜成 oauth
+      kind = pair?.uin && pair.skey ? "cookie" : looksLikeJwt(access) ? "oauth" : ""
     }
   }
 
   if (kind === "oauth") {
     const token = access || String(meta.accessToken ?? "").trim()
     if (!token) return null
+    const identity = String(meta.openid ?? auth.uid ?? auth.accountId ?? "")
     return {
       kind,
       token,
@@ -199,8 +200,10 @@ export function credentialOf(auth) {
       skey: "",
       p_uin: "",
       p_skey: "",
-      identity: String(meta.openid ?? auth.uid ?? auth.accountId ?? ""),
+      identity,
       key: bucketKey("oauth", token),
+      // 节流桶用稳定身份：token 续期后不该换一个桶重新获得突发额度
+      lane: bucketKey("id", identity || token),
     }
   }
   if (kind === "cookie") {
@@ -213,7 +216,8 @@ export function credentialOf(auth) {
             p_skey: String(meta.p_skey ?? ""),
           }
         : parseCookiePair(access)
-    if (!pair?.skey) return null
+    // cookie 必须 uin + skey 成对：上游对残缺 cookie 只会回 NEED_UIN_AND_SKEY
+    if (!pair?.uin || !pair?.skey) return null
     return {
       kind,
       token: "",
@@ -223,6 +227,7 @@ export function credentialOf(auth) {
       p_skey: pair.p_skey ?? "",
       identity: String(meta.openid ?? auth.uid ?? pair.uin ?? ""),
       key: bucketKey("cookie", `${pair.uin}:${pair.skey}`),
+      lane: bucketKey("id", String(meta.openid ?? auth.uid ?? pair.uin ?? `${pair.uin}:${pair.skey}`)),
     }
   }
   return null
@@ -238,6 +243,7 @@ export function credentialOf(auth) {
 export function authHeaders(cred) {
   if (!cred) return {}
   if (cred.kind === "oauth") return { authorization: `Bearer ${cred.token}` }
+  if (!cred.uin || !cred.skey) return {}
   const parts = [`uin=${cred.uin}`, `skey=${cred.skey}`]
   if (cred.p_skey) parts.push(`p_skey=${cred.p_skey}`)
   if (cred.p_uin) parts.push(`p_uin=${cred.p_uin}`)
@@ -259,57 +265,16 @@ function transcriptChars(messages) {
   return total
 }
 
-// ── 工具桥（三档，默认 safe）──────────────────────────────────────────
-
-/**
- * 客户端工具 → 上游原生工具（表在 context.mjs，改范围去那里改）。
- *
- * ⚠ 上游**不执行**客户端声明的 function call，只认自己那套原生工具名
- *   （SPEC §3：工具执行降级成文本，工具由客户端在本机跑）。所以这里做的是
- *   「告诉模型上游有哪些原生工具，由客户端负责把原生工具信封翻译回本地执行」。
- *
- * ⚠ `all` 档默认关闭的原因：上游这些工具作用于 **上游连线的云端主机**，
- *   不等于调用方本地文件系统。把 Read/Write/Grep 桥过去，模型会以为自己在改本地文件，
- *   实际动的是远端机器 —— 这种"差一个语义"的破坏性操作不该是默认值。
- */
-const TOOL_BRIDGE = TOOLS_BRIDGE ?? {}
-
-/** `LIGHTHOUSE_TOOLS_BRIDGE`：off / safe（默认）/ all */
-export function bridgeLevel(raw = process.env.LIGHTHOUSE_TOOLS_BRIDGE) {
-  const text = String(raw ?? "").trim().toLowerCase()
-  if (text === "all") return "all"
-  if (text === "off" || text === "0" || text === "false" || text === "none") return "off"
-  return "safe"
-}
-
-/** 工具清单 → 桥接计划（每条都给出来源，客户端靠它回译）*/
-function buildToolPrompt(mapped) {
-  if (!mapped.length) return ""
-  return [
-    "以下是本次会话可用的上游原生工具（它们作用于上游连线的云端主机，不是调用方本机）：",
-    ...mapped.map((m) => `- ${m.to}：对应调用方的 ${m.from} 工具`),
-    "需要执行时请按上游原生工具信封调用，不要输出 OpenAI function call。",
-  ].join("\n")
-}
-
-/**
- * @param {any} tools OpenAI `tools[]`
- * @param {string} [level]
- * @returns {{ level: string, mapped: Array<{from: string, to: string}>, unsupported: string[], toolPrompt: string }}
- */
-export function bridgePlan(tools, level = bridgeLevel()) {
-  const names = (Array.isArray(tools) ? tools : [])
-    .map((tool) => String(tool?.function?.name ?? tool?.name ?? "").trim())
-    .filter(Boolean)
-  const map = level === "off" ? {} : (TOOL_BRIDGE[level] ?? {})
-  const mapped = []
-  const unsupported = []
-  for (const name of names) {
-    const target = map[name]
-    if (target) mapped.push({ from: name, to: target })
-    else unsupported.push(name)
-  }
-  return { level, mapped, unsupported, toolPrompt: buildToolPrompt(mapped) }
+/** 请求是否显式要思考内容：默认不透出 reasoning（普通对话不该看到内部推理）。 */
+function wantsReasoning(body) {
+  const effort = body?.reasoning_effort ?? body?.reasoningEffort
+  if (typeof effort === "string" && effort.trim().toLowerCase() === "none") return false
+  return (
+    (typeof effort === "string" && effort.trim() !== "") ||
+    body?.thinking === true ||
+    body?.enable_thinking === true ||
+    body?.include_reasoning === true
+  )
 }
 
 // ── 请求构造 ─────────────────────────────────────────────────────────
@@ -338,20 +303,19 @@ export function prepareChat(args = {}) {
   // 超 20 万字符先裁最老轮次：上游有效上下文 ~200k 字符，超了会丢中间或直接失败
   const messages = Array.isArray(body.messages) ? body.messages : []
   let dropped = 0
-  if (transcriptChars(messages) > CONTEXT_CHARS_LIMIT) {
-    const trimmed = trimTranscript(messages, { limitChars: CONTEXT_CHARS_LIMIT, keepTurns: 8 })
+  // 阈值与 body 层共用同一个来源（LIGHTHOUSE_TRIM_CHARS），否则设了环境变量也会被这里按 200k 覆盖
+  if (transcriptChars(messages) > TRIM_THRESHOLD_CHARS) {
+    const trimmed = trimTranscript(messages, { limitChars: TRIM_THRESHOLD_CHARS, keepTurns: 8 })
     if (Array.isArray(trimmed?.messages)) {
       body.messages = trimmed.messages
       dropped = Number(trimmed.dropped) || 0
     }
   }
 
-  const bridge = bridgePlan(body.tools)
   return {
     model,
     body,
     dropped,
-    bridge,
     stream: body.stream === true || body.stream === "true",
     includeUsage: body?.stream_options?.include_usage === true,
   }
@@ -359,10 +323,21 @@ export function prepareChat(args = {}) {
 
 /** 账号 → 上游会话（conversationId 必须形如 `cid-<uuid>-lighthouse`，SPEC §1.1）*/
 function sessionFor(sessions, key, sessionId, agent = DEFAULT_AGENT) {
-  const mapKey = `${key}:${String(agent)}:${String(sessionId ?? "").trim() || "default"}`
+  // sessionID 是客户端给的任意字符串：哈希后再当键（不把原文留在内存表里），并限长
+  const raw = String(sessionId ?? "").trim()
+  const safe = raw ? createHash("sha256").update(raw).digest("hex").slice(0, 16) : "default"
+  const mapKey = `${key}:${String(agent)}:${safe}`
   let session = sessions.get(mapKey)
-  if (!session) {
-    if (sessions.size >= SESSION_CAP) sessions.clear()
+  if (session) {
+    // LRU：命中的条目挪到队尾
+    sessions.delete(mapKey)
+    sessions.set(mapKey, session)
+  } else {
+    // 只淘汰最老的一条，不能 sessions.clear() —— 那会把所有账号的 cid 一起重置
+    if (sessions.size >= SESSION_CAP) {
+      const oldest = sessions.keys().next().value
+      if (oldest !== undefined) sessions.delete(oldest)
+    }
     session = { conversationId: newConversationId(agent) }
     sessions.set(mapKey, session)
   }
@@ -374,7 +349,6 @@ function buildUpstream(prepared, session, cred) {
   const upstream = toUpstreamBody(prepared.body, {
     conversationId: session.conversationId,
     userId: String(cred?.identity ?? ""),
-    toolPrompt: prepared.bridge.toolPrompt,
   })
   const out = upstream && typeof upstream === "object" ? upstream : {}
 
@@ -460,7 +434,8 @@ export function failureResponse(text, hint = {}) {
   const payload = parseUpstreamText(text)
   const structured = payload !== null && typeof payload === "object"
 
-  const limited = safeCall(() => isRateLimit(payload), false) === true
+  // 裸 HTTP 429（body 不是错误信封）也必须算限流：否则不会 penalize、也没有 Retry-After
+  const limited = safeCall(() => isRateLimit(payload), false) === true || Number(httpStatus) === 429
   const authFailed = safeCall(() => isAuthFailure(payload), false) === true
   const info = safeCall(() => classifyUpstream(payload), undefined) ?? {}
 
@@ -482,6 +457,17 @@ export function failureResponse(text, hint = {}) {
       code: "rate_limited",
       type: "rate_limit_error",
       retryAfterSec: PENALTY_MS / 1000,
+    })
+  }
+
+  // HTML 登录页 = 登录态失效。上游的登录页与普通网关错误页都可能返回 200/502，
+  // 这里只把「明确像登录页」的识别成 401；其它 HTML 仍走 502（避免把网关故障说成掉登录）。
+  if (/<\s*(?:!doctype|html|head|body|div|p|title|form|script)\b/i.test(String(text ?? "")) &&
+      /(?:login|sign\s*in|登录|扫码|sso)/i.test(String(text ?? ""))) {
+    return errorResponse(401, messageOf(info, text), {
+      code: "sign_in_expired",
+      type: "authentication_error",
+      signIn: "expired",
     })
   }
 
@@ -526,14 +512,29 @@ function hasVisible(text) {
   return /[^\s\uFEFF]/.test(String(text ?? ""))
 }
 
-/** 头部几字节判定响应类型 */
+/**
+ * 头部几字节判定响应类型。
+ *
+ * ⚠ 1–3 字节的 `d` / `da` / `dat` 不是 text —— 它们是 SSE 字段名被网络分片了。
+ * 返回 `unknown` 让调用方继续读到可判定的前缀，否则健康流会被判成 text 直接 502。
+ */
 export function headKind(text) {
   const trimmed = String(text ?? "").replace(/^\uFEFF/, "").trimStart()
   if (trimmed === "") return "empty"
   const first = trimmed[0]
   if (first === "{") return "json"
   if (first === "<") return "html"
-  if (/^(data|event|id)\b/.test(trimmed) || first === ":") return "sse"
+  if (first === ":") return "sse"
+  const lower = trimmed.toLowerCase()
+  if (lower.length < 6) {
+    const prefixes = ["d", "da", "dat", "data", "e", "ev", "eve", "even", "event", "i", "id", "r", "re", "ret", "retr", "retry"]
+    // 还可能是被分片的 SSE 字段名 → 继续等
+    if (prefixes.some((p) => p.startsWith(lower) || lower.startsWith(p))) {
+      if (/^(data|event|id|retry)(:|\s)/.test(lower)) return "sse"
+      return "unknown"
+    }
+  }
+  if (/^(data|event|id|retry)(:|\b)/.test(lower)) return "sse"
   return "text"
 }
 
@@ -549,7 +550,7 @@ export function actionOf(text) {
  * 为什么必须偷看：上游错误是 **HTTP 200 + JSON 信封**（SPEC §1.2），
  * 只看 status 会把错误当正常流交给 wire 翻译，最后变成"空回复"。
  */
-async function peekBody(res) {
+async function peekBody(res, { signal } = {}) {
   const body = res?.body
   if (!body || typeof body.getReader !== "function") {
     // 非标准响应（测试桩 / body 已被消费）：退化成整段文本
@@ -571,7 +572,9 @@ async function peekBody(res) {
     let step
     try {
       step = await reader.read()
-    } catch {
+    } catch (err) {
+      // 取消/超时不能被吞成「空响应」：那是 499 / 504 语义
+      if (signal?.aborted || err?.name === "AbortError") throw err
       ended = true
       break
     }
@@ -584,7 +587,10 @@ async function peekBody(res) {
       chunks.push(bytes)
       head += decoder.decode(bytes, { stream: true })
     }
-    if (hasVisible(head)) break
+    // 等到「能判型 + 收到第一个完整事件」再走：只看前几个字节会让
+    // `data: {"code":429}` 这种首帧错误信封被当成健康 SSE 返回 200。
+    if (hasVisible(head) && headKind(head) !== "unknown" && /(?:\r\n\r\n|\n\n|\r\r)/.test(head)) break
+    if (head.length >= 8 * 1024) break
   }
   if (ended) {
     head += decoder.decode()
@@ -668,10 +674,8 @@ function hasVisibleContent(completion) {
   return content.trim() !== "" || reasoning.trim() !== "" || toolCalls.length > 0
 }
 
-function bridgeHeaders(bridge, action) {
+function intentHeaders(action) {
   const headers = {}
-  if (bridge?.level) headers["x-orcaterm-bridge"] = bridge.level
-  if (bridge?.unsupported?.length) headers["x-orcaterm-unsupported-tools"] = bridge.unsupported.join(",")
   if (action) headers["x-orcaterm-action"] = action
   return headers
 }
@@ -681,7 +685,9 @@ export function parseInitBody(body) {
   if (body === undefined || body === null) return {}
   if (typeof body === "object" && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)) return body
   const text = typeof body === "string" ? body : new TextDecoder().decode(toBytes(body))
-  return safeCall(() => JSON.parse(text), {})
+  // 坏 JSON 必须抛出去：调用方的 catch 会回 400。
+  // 旧实现静默返回 {}，结果拿一条空的 “no content” 消息去打上游（还会计费）。
+  return JSON.parse(text)
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────
@@ -727,13 +733,23 @@ async function handleChat(args, creds, state) {
   // 节流：同账号最小间隔 6000ms（10 次/分钟）。minIntervalMs=0 时整段跳过（测试/压测用）
   if (state.minIntervalMs > 0) {
     try {
-      await state.pacer.wait(cred.key)
+      // 用账号身份（openid/uin）而不是 token 做桶 key：token 续期不该重置限流身份
+      await state.pacer.wait(cred.lane ?? cred.key)
     } catch {
       /* pacer 自己出错不该拦请求 */
     }
   }
 
-  const signal = state.signal ?? body.signal
+  // 首字节预算：25s 内必须拿到可判定的响应头/首块，之后交给流式解析。
+  // 这是整条请求唯一的「上游装死」保护；没有它，peek/读流可以无限挂。
+  const clientSignal = state.signal ?? body.signal
+  const ttfb = new AbortController()
+  const ttfbTimer = setTimeout(() => ttfb.abort(), 25_000)
+  ttfbTimer.unref?.()
+  const signal =
+    clientSignal && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([clientSignal, ttfb.signal])
+      : clientSignal ?? ttfb.signal
   let res
   // cookie 链路必须带 skey 派生的 csrfCode（ref-orcaterm 的配方）；oauth 链路没有 skey，留空
   // URL 的 name= 段按本次请求的 agent 生成（LIGHTHOUSE_AGENT 或模型前缀，见 context.chatUrlFor）
@@ -741,47 +757,35 @@ async function handleChat(args, creds, state) {
     /csrfCode=[^&]*/,
     `csrfCode=${cred.kind === "cookie" ? csrfCode(cred.skey) : ""}`,
   )
-  // ⚠ 连接级错误重试一次。实测（2026-11-30）：同一份凭据、同一个请求体，
-  //   直连连打 10 次全 200；但 magpie 里 `provider test` 会间歇报
-  //   `ECONNRESET: The socket connection was closed unexpectedly`。
-  //   这类错误发生在**上游还没吐任何字节**之前，重试一次是安全且幂等的
-  //   （不是在重放一次已经产生计费/副作用的对话）。
-  //   只重试网络层错误，不重试 HTTP 状态码 —— 429/401 必须原样交给宿主分流。
-  const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
-  for (let attempt = 1; ; attempt++) {
-    try {
-      if (process.env.LIGHTHOUSE_DEBUG_FILE) {
-        debugLog(
-          `fetch attempt=${attempt} url=${chatUrl.split("?")[0]} bodyBytes=${JSON.stringify(upstream).length} ` +
-            `stream=${JSON.stringify(upstream).includes('"stream":true')} ` +
-            `headers=${Object.keys(headers).join(",")} cookieLen=${String(headers.cookie ?? "").length} ` +
-            `signalAborted=${Boolean(signal?.aborted)}`,
-        )
-      }
-      res = await httpFetch(chatUrl, {
-        method: "POST",
-        // ⚠ 不要加 connection: close —— 实测它对 ECONNRESET 没有帮助，
-        //   却让 node:https 的 keepAlive agent 失效、每次请求多一次 TLS 握手
-        //   （2026-12-02 用户实测「很久不出字」，一部分就是每次重握手的开销）。
-        headers,
-        body: JSON.stringify(upstream),
-        signal,
-      })
-      break
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") {
-        return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
-      }
-      debugLog(`fetch threw attempt=${attempt} name=${err?.name} msg=${String(err?.message ?? err).slice(0, 300)}`)
-      if (attempt < 3 && RETRYABLE.test(String(err?.message ?? err))) {
-        // 参考 dsh-proxy 的退避（600 * 2^attempt）；幅度更小，因为这类 reset 是「当前连接作废」
-        await new Promise((r) => setTimeout(r, Math.min(1500, 250 * 2 ** (attempt - 1))))
-        continue
-      }
-      return errorResponse(502, redactUrl(`连接 Lighthouse AI 失败（attempt=${attempt}/3 · build=r3）：${err?.message ?? err}`), {
-        code: "upstream_unreachable",
-      })
+  // ⚠ 聊天 POST 绝不自动重放：请求体一旦发出，上游可能已经计费/生成，
+  //   重发就是双份会话。连接层只做一次尝试；幂等读取（额度/倍率）才允许重试。
+  try {
+    if (process.env.LIGHTHOUSE_DEBUG_FILE) {
+      debugLog(
+        `fetch url=${chatUrl.split("?")[0]} bodyBytes=${JSON.stringify(upstream).length} ` +
+          `stream=${JSON.stringify(upstream).includes('"stream":true')} ` +
+          `headers=${Object.keys(headers).join(",")} cookieLen=${String(headers.cookie ?? "").length} ` +
+          `signalAborted=${Boolean(signal?.aborted)}`,
+      )
     }
+    res = await httpFetch(chatUrl, {
+      method: "POST",
+      // ⚠ 不要加 connection: close —— 实测它对 ECONNRESET 没有帮助，
+      //   却让 node:https 的 keepAlive agent 失效、每次请求多一次 TLS 握手
+      //   （2026-12-02 用户实测「很久不出字」，一部分就是每次重握手的开销）。
+      headers,
+      body: JSON.stringify(upstream),
+      signal,
+      retry: 0,
+    })
+  } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") {
+      return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+    }
+    debugLog(`fetch threw name=${err?.name} msg=${redactUrl(String(err?.message ?? err)).slice(0, 300)}`)
+    return errorResponse(502, redactUrl(`连接 Lighthouse AI 失败：${err?.message ?? err}`), {
+      code: "upstream_unreachable",
+    })
   }
 
   if (!res || typeof res !== "object") {
@@ -797,9 +801,34 @@ async function handleChat(args, creds, state) {
     })
   }
 
-  const peeked = await peekBody(res)
+  let peeked
+  try {
+    peeked = await peekBody(res, { signal })
+  } catch (err) {
+    if (clientSignal?.aborted) return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+    return errorResponse(
+      502,
+      ttfb.signal.aborted
+        ? "等待 Lighthouse AI 首字节超时（25s）。上游可能过载或凭据被静默拒绝。"
+        : redactUrl(`读取上游响应失败：${err?.message ?? err}`),
+      { code: ttfb.signal.aborted ? "upstream_timeout" : "upstream_reset" },
+    )
+  } finally {
+    clearTimeout(ttfbTimer)
+  }
   const kind = headKind(peeked.head)
   const onRateLimit = () => penalize(state, cred)
+
+  // 首帧就是错误信封（`data: {"code":429}` / `NEED_UIN_AND_SKEY`）：
+  // 必须在返回 200 之前分流，否则宿主只能看到一个已经在 200 流里的错误。
+  if (
+    kind === "sse" &&
+    /"code"\s*:\s*(?:429|500|10050000)\b/.test(peeked.head) &&
+    !/"(?:content|delta|choices|fullContent|reasoningContent)"\s*:/.test(peeked.head)
+  ) {
+    const text = await drainText(peeked)
+    return failureResponse(text, { httpStatus: Number(res.status) || 200, onRateLimit })
+  }
 
   if (kind === "empty") {
     return errorResponse(502, "Lighthouse AI 返回了空响应（不是 SSE 流）。可能是上游故障或凭据被静默拒绝。", {
@@ -812,7 +841,7 @@ async function handleChat(args, creds, state) {
     const payload = parseUpstreamText(text)
     // 极少数代理层会直出 JSON 补全体：有 choices 就原样透传
     if (payload && typeof payload === "object" && Array.isArray(payload.choices)) {
-      return jsonResponse(200, payload, bridgeHeaders(prepared.bridge, actionOf(text)))
+      return jsonResponse(200, payload, intentHeaders(actionOf(text)))
     }
     return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit })
   }
@@ -835,7 +864,7 @@ async function handleChat(args, creds, state) {
   // 所以必须在开始消费流**之前**定下来 —— 流式响应一旦开写就没法补头了。
   const headerAction = String(res.headers?.get?.("x-orcaterm-action") ?? "").trim().toLowerCase()
   const action = /^(ask|review|done)$/.test(headerAction) ? headerAction : actionOf(peeked.head)
-  const extra = bridgeHeaders(prepared.bridge, action)
+  const extra = intentHeaders(action)
 
   // wire 的 onAction 是从「上游响应对象的 headers」上读的（见 wire.notifyAction），
   // 所以这里把「偷看过的字节流 + 意图头」重新包成一个 Response 交给它。
@@ -849,6 +878,11 @@ async function handleChat(args, creds, state) {
       sse = translateSse(upstreamResponse, {
         model: prepared.model,
         includeUsage: prepared.includeUsage,
+        promptTokens: estimateTokens((Array.isArray(prepared.body.messages) ? prepared.body.messages : []).map((m) => textOf(m?.content)).join("\n")),
+        includeReasoning: wantsReasoning(prepared.body),
+        onError: (err) => {
+          if (Number(err?.statusCode) === 429) penalize(state, cred)
+        },
       })
     } catch (err) {
       return errorResponse(502, redactUrl(`翻译上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })
@@ -867,7 +901,11 @@ async function handleChat(args, creds, state) {
 
   let completion
   try {
-    completion = await collectCompletion(upstreamResponse, { model: prepared.model })
+    completion = await collectCompletion(upstreamResponse, {
+      model: prepared.model,
+      promptTokens: estimateTokens((Array.isArray(prepared.body.messages) ? prepared.body.messages : []).map((m) => textOf(m?.content)).join("\n")),
+      includeReasoning: wantsReasoning(prepared.body),
+    })
   } catch (err) {
     if (signal?.aborted) return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
     // collectCompletion 在「空流 / 只有结束标记 / 流里 [ERROR]」时会带 statusCode 抛出来，
@@ -893,7 +931,7 @@ async function handleChat(args, creds, state) {
 
   const completionAction =
     typeof completion?.action === "string" ? String(completion.action).toLowerCase() : action
-  return jsonResponse(200, completion, bridgeHeaders(prepared.bridge, completionAction))
+  return jsonResponse(200, completion, intentHeaders(completionAction))
 }
 
 /**
@@ -924,9 +962,12 @@ function resolveMinInterval(options = {}) {
  */
 export function loaderHook(input = {}, options = {}) {
   const minIntervalMs = resolveMinInterval(options)
+  // 闸门挂进程级：Gateway 与 GUI 各加载一份模块时不能各排各的队。
+  // key 带 minIntervalMs，测试用 0 时不会污染生产闸门。
+  const pacerKey = Symbol.for(`magpie.lighthouse.pacer:${minIntervalMs}`)
   const state = {
     minIntervalMs,
-    pacer: createPacer({ minIntervalMs, penaltyMs: PENALTY_MS }),
+    pacer: (globalThis[pacerKey] ??= createPacer({ minIntervalMs, penaltyMs: PENALTY_MS })),
     sessions: new Map(),
     // 本次请求打哪个产品线入口（agentFor 按 模型前缀/LIGHTHOUSE_AGENT 解析后挂上来）
     agent: DEFAULT_AGENT,
@@ -964,7 +1005,7 @@ export function loaderHook(input = {}, options = {}) {
         return await handleChat(reqBody && typeof reqBody === "object" ? reqBody : {}, auth, { ...state, signal })
       } catch (err) {
         const msg = String(err?.message ?? err ?? "")
-        debugLog(`chatFetch threw name=${err?.name} msg=${msg.slice(0, 300)}`)
+        debugLog(`chatFetch threw name=${err?.name} msg=${redactUrl(msg).slice(0, 300)}`)
         if (signal?.aborted || err?.name === "AbortError") {
           return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
         }
@@ -998,4 +1039,4 @@ export function loaderHook(input = {}, options = {}) {
 }
 
 // 供测试引用（不是钩子）
-export const _internal = { TOOL_BRIDGE, PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }
+export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }

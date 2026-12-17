@@ -29,37 +29,38 @@ function fakeClock(start = 1_000_000) {
   }
 }
 
-test("默认参数：回令牌间隔 = MIN_REQUEST_INTERVAL_MS，桶容量 = 一分钟配额（10）", () => {
+test("默认参数：回令牌间隔 = MIN_REQUEST_INTERVAL_MS，容量 1（严格 10 次/分钟）", () => {
   const c = fakeClock()
   const p = createPacer({ now: c.now, sleep: c.sleep })
-  // 连发 10 次不该等（突发配额）
-  for (let i = 0; i < 10; i++) p.wait("k")
-  assert.equal(c.totalSlept(), 0, "前 10 次是突发额度，不该睡")
+  assert.equal(p.tokens("k"), 1, "默认容量必须是 1：容量 10 的令牌桶首分钟能发 19 次")
+  p.wait("k")
   assert.ok(Math.abs(MIN_REQUEST_INTERVAL_MS - 6000) < 1, "默认间隔应仍是 6000ms")
 })
 
-test("第 11 次开始才需要等，且等待约等于一个回令牌间隔", async () => {
+test("第二次请求就按间隔等待（滚动 60 秒不超过 10 次）", async () => {
   const c = fakeClock()
   const p = createPacer({ now: c.now, sleep: c.sleep })
-  for (let i = 0; i < 10; i++) await p.wait("k")
-  await p.wait("k") // 第 11 个
+  await p.wait("k")
+  await p.wait("k")
   assert.ok(c.totalSlept() >= 5900 && c.totalSlept() <= 6100, `等待应约 6000ms，实际 ${c.totalSlept()}`)
 })
 
 test("按 key 分桶：A 号桶空了不影响 B 号突发", async () => {
   const c = fakeClock()
   const p = createPacer({ now: c.now, sleep: c.sleep })
-  for (let i = 0; i < 10; i++) await p.wait("A")
+  await p.wait("A")
+  await p.wait("A") // A 进入等待（假时钟会推进，但 B 不受影响）
+  const slept = c.totalSlept()
   await p.wait("B") // B 有满桶，立刻走
-  assert.equal(c.totalSlept(), 0, "B 不该被 A 拖慢")
+  assert.equal(c.totalSlept(), slept, "B 不该被 A 拖慢")
 })
 
-test("并发同 key：同步扣令牌，前 10 个立即放行", async () => {
+test("并发同 key：同步扣令牌，只有第一个立即放行", async () => {
   const c = fakeClock()
   const p = createPacer({ now: c.now, sleep: c.sleep })
-  const all = Array.from({ length: 10 }, () => p.wait("k"))
+  const all = Array.from({ length: 3 }, () => p.wait("k"))
   await Promise.all(all)
-  assert.equal(c.totalSlept(), 0, "10 个并发应全部落在突发额度内")
+  assert.ok(c.totalSlept() >= 11_900, "后两个应按 6s 间隔排队")
   assert.ok(p.tokens("k") < 1e-6, "桶应被扣空")
 })
 

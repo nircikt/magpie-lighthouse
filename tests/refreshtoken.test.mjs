@@ -195,7 +195,7 @@ test("refreshAccount：老账号（无长效凭据）续期被拒但 JWT 还没�
   const creds = { access: live, refresh: live, expires: Date.now() + 3600_000, metadata: { kind: "oauth" } }
   const out = await refreshAccount(creds, { fetchImpl: f, base: "https://example.test" })
   assert.equal(out.signIn, "kept")
-  assert.equal(out.metadata.lastRefreshError.code, "SESSION_EXPIRED_UNRENEWABLE")
+  assert.equal(out.metadata.lastRefreshError.code, "REFRESH_REJECTED_BUT_LIVE")
   assert.equal(out.access, live, "还能用的 token 不能被清掉")
 })
 

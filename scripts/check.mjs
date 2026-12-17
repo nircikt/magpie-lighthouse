@@ -716,8 +716,8 @@ if (readme !== null) {
     { test: /OAuthIssueAccessToken/.test(documentation), name: "文档提到换取方式 OAuthIssueAccessToken" },
     { test: /仅\s*OrcaTerm|只有\s*OrcaTerm/.test(documentation), name: "文档写明新链路权限面仅 OrcaTerm" },
     { test: /权限面/.test(documentation) && /有效期/.test(documentation), name: "文档有两代凭据对比表（有效期 / 权限面两列）" },
-    { test: /X-OrcaTerm-Action/.test(documentation) && /X-OrcaTerm-Bridge/.test(documentation) && /X-OrcaTerm-Unsupported-Tools/.test(documentation),
-      name: "README 的响应头小节覆盖三个 X-OrcaTerm-* 头" },
+    { test: /X-OrcaTerm-Action/.test(documentation) && !/X-OrcaTerm-Bridge|X-OrcaTerm-Unsupported-Tools/i.test(`${documentation}\n${readText(join(ROOT, "src/hooks/loader.mjs")) ?? ""}`),
+      name: "文档只保留 X-OrcaTerm-Action（工具桥头已删除且不再回归）" },
     { test: /隐私/.test(documentation), name: "文档有隐私说明" },
     { test: /emphasisPrompt/.test(documentation), name: "文档提到 emphasisPrompt 是未公开字段" },
     { test: /action"?\s*:\s*"?review|action:"review"|review/.test(documentation), name: "文档写明上游不执行工具、只发 review" },
@@ -811,6 +811,8 @@ if (ok(ci !== null, "CI 工作流存在", "没有 CI 就没有人替你跑这些
   ok(/windows-latest/.test(ci) && /ubuntu-latest/.test(ci),
     "CI 覆盖 windows-latest 与 ubuntu-latest", "只在一边绿 = 另一边没人验证")
   ok(/(?:node-version|node):\s*\[?\s*['"]?22\b/.test(ci), "CI 用 node 22", "package.json 的 engines 只承诺 22 / 24")
+  ok(/24\b/.test(ci), "CI 同时覆盖 node 24", "engines 承诺了 22 / 24，CI 必须两个都跑")
+  ok(/"node":\s*"\^22/.test(readText(join(ROOT, "package.json")) ?? ""), "engines.node 与 CI 的 22/24 一致", "别让 CI 与 engines 各说一套")
   ok(/scripts\/check\.mjs/.test(ci), "CI 跑 scripts/check.mjs", "自检不进 CI 等于没有")
   ok(/node\s+--test/.test(ci), "CI 跑 node --test", "行为正确性靠它")
 }
@@ -954,7 +956,7 @@ console.log(`\n  通过 ${passes.length} · 警告 ${warns.length} · 失败 ${f
 console.log("  它看不到的：")
 console.log("    真上游连通性 —— 只有真凭据打一次才能确认 NEED_UIN_AND_SKEY 没变")
 console.log("    429 真实命中 —— 6000ms 间隔是推算值，实测需要打出限流")
-console.log("    工具桥 all 档 —— 作用于远端主机，不是本机文件系统，别拿本地路径试")
+    console.log("    客户端 tools 被忽略 —— 要确认宿主仍按 toolcall:false 不发工具")
 console.log("    SSE 半包 / \\r 行尾 —— 属于 tests/ 的单元测试，不是这里的事\n")
 
 process.exit(fails.length > 0 ? 1 : 0)

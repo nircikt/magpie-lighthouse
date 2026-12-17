@@ -74,7 +74,8 @@ export function resolveRefreshLead({
 export function pluginOptions() {
   try {
     const here = dirname(fileURLToPath(import.meta.url))
-    const pkg = JSON.parse(readFileSync(join(here, "..", "..", "package.json"), "utf8"))
+    // auth.mjs 在 src/ 下：插件根是 src/..，再往上会读到 node_modules/package.json
+    const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"))
     const options = pkg?.magpie?.options
     return options && typeof options === "object" && !Array.isArray(options) ? options : {}
   } catch {

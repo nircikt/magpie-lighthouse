@@ -13,8 +13,6 @@ import assert from "node:assert/strict"
 import {
   actionOf,
   authHeaders,
-  bridgeLevel,
-  bridgePlan,
   credentialOf,
   failureResponse,
   headKind,
@@ -34,7 +32,6 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 
 afterEach(() => {
   globalThis.fetch = realFetch
-  delete process.env.LIGHTHOUSE_TOOLS_BRIDGE
 })
 
 const COOKIE_CREDS = {
@@ -278,10 +275,11 @@ test("loader：空响应 → 502 显式错误（铁律 4：不静默空回复）
   assert.equal((await res.json()).error.code, "upstream_empty")
 })
 
-test("loader：HTML 登录页 → 502（不交给 wire 去翻译成「空回复」）", async () => {
+test("loader：HTML 登录页 → 401 + 重新登录信号（不交给 wire 去翻译成「空回复」）", async () => {
   mockFetch(() => new Response("<html><body>请登录</body></html>", { status: 200 }))
   const res = await makeLoader()(BASIC_ARGS)
-  assert.equal(res.status, 502)
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
 })
 
 // ── 成功路径 ─────────────────────────────────────────────────────────
@@ -302,13 +300,14 @@ test("loader：流式 —— 200 + text/event-stream，正文翻译成 chat.comp
 test("loader：非流式 —— 聚合出一个 chat.completion，思考单独放在 reasoning_content", async () => {
   mockFetch(() => sseResponse(SSE_BASIC))
 
-  const res = await makeLoader()({ ...BASIC_ARGS, stream: false })
+  const res = await makeLoader()({ ...BASIC_ARGS, stream: false, reasoning_effort: "high" })
 
   assert.equal(res.status, 200)
   const payload = await res.json()
   assert.equal(payload.object, "chat.completion")
   assert.equal(payload.choices[0].message.content, "你好呀") // fullContent 已换算成增量
   assert.equal(payload.choices[0].message.reasoning_content, "想一下")
+  assert.ok(payload.usage && payload.usage.prompt_tokens > 0, "非流式也要有 usage，prompt 不能恒 0")
 })
 
 test("loader：上游给 x-orcaterm-action 时透出给客户端（区分追问与最终答案）", async () => {
@@ -320,7 +319,7 @@ test("loader：上游给 x-orcaterm-action 时透出给客户端（区分追问�
   await res.text() // 把流读干，避免悬挂
 })
 
-test("loader：工具桥默认 safe —— Bash 可桥、Read 记进 Unsupported-Tools", async () => {
+test("loader：不再做工具桥 —— 客户端 tools 原样忽略，不注入提示词、不透出桥接头", async () => {
   mockFetch(() => sseResponse(SSE_BASIC))
 
   const res = await makeLoader()({
@@ -331,8 +330,8 @@ test("loader：工具桥默认 safe —— Bash 可桥、Read 记进 Unsupported
     ],
   })
 
-  assert.equal(res.headers.get("x-orcaterm-bridge"), "safe")
-  assert.equal(res.headers.get("x-orcaterm-unsupported-tools"), "Read")
+  assert.equal(res.headers.get("x-orcaterm-bridge"), null)
+  assert.equal(res.headers.get("x-orcaterm-unsupported-tools"), null)
   await res.text()
 })
 
@@ -403,7 +402,7 @@ test("loader：没给 getAuth 时回落 input.getAuth / input.auth（仍然只�
   await res2.text()
 })
 
-// ── 纯函数：凭据 / 判定 / 工具桥 ──────────────────────────────────────
+// ── 纯函数：凭据 / 判定 ──────────────────────────────────────────────
 
 test("credentialOf：按 metadata.kind 分流，kind 缺失时按形状推断", () => {
   assert.equal(credentialOf(COOKIE_CREDS).kind, "cookie")
@@ -466,33 +465,39 @@ test("failureResponse：分流表逐条（错误信封 → 状态码 + 类型 + 
   assert.equal(failureResponse("boom", { httpStatus: 503 }).status, 503)
 })
 
-test("bridgeLevel：off / safe（默认）/ all，未知值回落 safe", () => {
-  assert.equal(bridgeLevel(""), "safe")
-  assert.equal(bridgeLevel(undefined), "safe")
-  assert.equal(bridgeLevel("all"), "all")
-  assert.equal(bridgeLevel("off"), "off")
-  assert.equal(bridgeLevel("0"), "off")
-  assert.equal(bridgeLevel("nonsense"), "safe")
+test("loader：SSE 字段名被网络分片成 d/da/dat 时仍按 SSE 处理（不能判 502）", async () => {
+  const encoder = new TextEncoder()
+  const parts = ["d", "a", "t", "a: " + JSON.stringify({ content: "ok" }) + "\n\n"]
+  const body = new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part))
+      controller.close()
+    },
+  })
+  mockFetch(() => new Response(body, { status: 200 }))
+
+  const res = await makeLoader()(BASIC_ARGS)
+  assert.equal(res.status, 200)
+  assert.match(await res.text(), /ok/)
 })
 
-test("bridgePlan：all 档把 Read/Write/Grep 也桥过去，safe 档不桥", () => {
-  const tools = ["Bash", "WebFetch", "Read", "Write", "Grep", "Task"].map((name) => ({ function: { name } }))
-
-  const safe = bridgePlan(tools, "safe")
-  assert.deepEqual(
-    safe.mapped.map((m) => m.to),
-    ["execute_command", "fetch"],
-  )
-  assert.deepEqual(safe.unsupported, ["Read", "Write", "Grep", "Task"])
-
-  const all = bridgePlan(tools, "all")
-  assert.deepEqual(
-    all.mapped.map((m) => m.to),
-    ["execute_command", "fetch", "remote_read", "remote_write", "remote_grep"],
-  )
-  assert.deepEqual(all.unsupported, ["Task"])
-
-  const off = bridgePlan(tools, "off")
-  assert.equal(off.mapped.length, 0)
-  assert.equal(off.unsupported.length, 6)
+test("loader：坏 JSON 请求体 → 400，且一次上游请求都不发", async () => {
+  const calls = mockFetch(() => sseResponse(SSE_BASIC))
+  const hook = loaderHook({}, { minIntervalMs: 0 })
+  const descriptor = await hook(async () => COOKIE_CREDS)
+  const res = await descriptor.fetch(DECOY_URL, { method: "POST", body: "{ not json" })
+  assert.equal(res.status, 400)
+  assert.equal(calls.length, 0)
 })
+
+test("loader：聊天 POST 遇到网络错误只发一次（绝不自动重放计费请求）", async () => {
+  let calls = 0
+  __setHttpFetchForTest(async () => {
+    calls += 1
+    throw new Error("socket hang up")
+  })
+  const res = await makeLoader()(BASIC_ARGS)
+  assert.equal(res.status, 502)
+  assert.equal(calls, 1)
+})
+

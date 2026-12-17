@@ -38,6 +38,23 @@ export function redactUrl(text) {
   })
 }
 
+/**
+ * 面向用户/日志/落库的统一脱敏：URL 查询串、cookie 值、JWT、csrfCode。
+ *
+ * 上游的错误信息会把请求里的敏感字段原样回显（cookie、session、派生 csrf），
+ * 只抹 URL 查询串不够 —— 这些文本还会进 `metadata.lastRefreshError` 和调试日志。
+ */
+export function redactSecrets(text) {
+  let s = redactUrl(String(text ?? ""))
+  s = s.replace(
+    /\b(__Secure-ot_session|skey|p_skey|refreshToken|accessToken|csrfCode)\s*=\s*[^;&\s"']+/gi,
+    "$1=[redacted]",
+  )
+  s = s.replace(/\b(cookie|set-cookie)\s*:\s*[^\n]+/gi, "$1: [redacted]")
+  s = s.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[jwt]")
+  return s
+}
+
 function firstDefined(...values) {
   for (const v of values) {
     if (v !== undefined && v !== null && v !== "") return v

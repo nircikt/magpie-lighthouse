@@ -171,31 +171,6 @@ export const KEEP_RECENT_MESSAGES = 8
 export const MIN_REQUEST_INTERVAL_MS = 6000
 
 /**
- * 工具桥接档位（INTEGRATION §1.5）。
- *
- * 上游只认自己的原生工具名，客户端注册的自定义 function 一个都进不去；
- * 想让模型「调工具」只能映射到这五个原生名。三档：`off`（不桥接）/ `safe`（默认）/ `all`。
- *
- * ⚠ `all` 档要谨慎：`remote_read` / `remote_write` / `remote_grep` 作用于
- *   **上游云端主机（OrcaTerm 连线的那台）**，不是调用方本地磁盘 —— lighthouse 产品线下
- *   这条桥接是否还指向同类主机未经实测。语义不等于同名客户端工具，
- *   所以默认只开 safe（Bash / WebFetch）。
- */
-export const TOOLS_BRIDGE = Object.freeze({
-  safe: Object.freeze({
-    Bash: "execute_command",
-    WebFetch: "fetch",
-  }),
-  all: Object.freeze({
-    Bash: "execute_command",
-    WebFetch: "fetch",
-    Read: "remote_read",
-    Write: "remote_write",
-    Grep: "remote_grep",
-  }),
-})
-
-/**
  * 模型表：**只有这 9 个能对外暴露**。
  *
  * 为什么 id 一定带命名空间：桌面客户端自己的表里 `newModelId`（发给上游）和
@@ -414,12 +389,16 @@ export function providerModels(rates = {}) {
         ...(SDK ? { npm: SDK } : {}),
       },
       status: "active",
+      // 顶层 `toolcall` 与 `capabilities.toolcall` 必须同时为 false：宿主不同版本读的位置
+      // 不一样，缺一个就可能按默认值把 tools 发上去。
+      toolcall: false,
       capabilities: {
         reasoning: spec.thinking,
         attachment: vision,
         toolcall: false,
         input: { text: true, image: vision, audio: false, video: false, pdf: false },
-        output: { text: true },
+        // 五个模态键必须写全：只写 {text:true} 等于「对其它模态没表态」，宿主会去外部投票
+        output: { text: true, image: false, audio: false, video: false, pdf: false },
       },
       limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
     }

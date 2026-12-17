@@ -22,9 +22,11 @@ async function readAll(stream) {
   return out
 }
 
-test("isActionEnvelope：认 action（大小写都认），不认普通对象", () => {
-  assert.equal(isActionEnvelope({ action: "completion" }), true)
-  assert.equal(isActionEnvelope({ Action: "review" }), true)
+test("isActionEnvelope：必须是 action + taskCompletion（大小写都认），不认普通对象", () => {
+  assert.equal(isActionEnvelope({ action: "completion", taskCompletion: "x" }), true)
+  assert.equal(isActionEnvelope({ Action: "review", TaskCompletion: "x" }), true)
+  // 只有 action 的普通 JSON 不是信封：不能因为模型回答了 {"action":"restart"} 就砍掉
+  assert.equal(isActionEnvelope({ action: "completion" }), false)
   assert.equal(isActionEnvelope({ foo: "bar" }), false)
   assert.equal(isActionEnvelope([]), false)
   assert.equal(isActionEnvelope(null), false)
@@ -40,6 +42,8 @@ test("unwrapAnswer：不是信封就原样返回（模型自己写的花括号�
   const prose = '{"name":"x"} 这是 JSON 示例'
   assert.equal(unwrapAnswer(prose), prose)
   assert.equal(unwrapAnswer("纯文本回答"), "纯文本回答")
+  // 正常回答里出现 action 字段（不是上游信封）不能被吃掉
+  assert.equal(stripAnswerEnvelope('配置示例：\n{"action":"restart"}'), '配置示例：\n{"action":"restart"}')
 })
 
 test("stripTrailingEnvelope：正文 + 尾部信封 → 只留正文", () => {

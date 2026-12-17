@@ -473,11 +473,15 @@ function cachedIp(hostname) {
 }
 
 /** 用 DoH 解析 A 记录（走 globalThis.fetch，会走宿主代理） */
-async function resolveViaDoH(hostname) {
+async function resolveViaDoH(hostname, signal) {
   const hit = cachedIp(hostname)
   if (hit) return hit
   const url = DOH_URL + "?name=" + encodeURIComponent(hostname) + "&type=A"
-  const res = await globalThis.fetch(url, { headers: { accept: "application/dns-json" } })
+  const res = await globalThis.fetch(url, {
+    headers: { accept: "application/dns-json" },
+    // DoH 也必须受预算约束：宿主里 DNS 解析不出来时不能无限挂
+    ...(signal ? { signal: AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(DIRECT_BUDGET_MS)]) : signal } : { signal: AbortSignal.timeout(DIRECT_BUDGET_MS) }),
+  })
   if (!res || !res.ok) throw new Error("DoH 查询失败：" + (res ? res.status : "no response"))
   const json = await res.json()
   const answers = Array.isArray(json?.Answer) ? json.Answer : []
@@ -551,20 +555,32 @@ export function transportStats() {
   }
 }
 
-function noteResult(via, ok) {
+/** 每个 host 一套传输偏好：dnspod 的失败不该把 lightai 的聊天翻到 proxy。 */
+function prefOf(state, host) {
+  const prefs = state?.prefs && typeof state.prefs === "object" ? state.prefs : {}
+  if (prefs[host]) return prefs[host]
+  // 兼容旧状态文件：顶层 prefer/until/fails 视为 default 作用域
+  return host === "default" ? { prefer: state?.prefer, until: state?.until, fails: state?.fails } : {}
+}
+
+function noteResult(via, ok, host = "default") {
   const s = readState()
   const now = Date.now()
+  const current = prefOf(s, host)
+  const setPref = (pref) => {
+    writeState({ ...s, prefs: { ...(s.prefs ?? {}), [host]: pref } })
+  }
   if (ok) {
-    if (s.prefer !== via || s.fails) writeState({ prefer: via, until: 0, fails: 0 })
+    if (current.prefer !== via || current.fails) setPref({ prefer: via, until: 0, fails: 0 })
     return
   }
-  const fails = Number(s.fails) || 0
+  const fails = Number(current.fails) || 0
   const nextFails = fails + 1
   if (nextFails >= FAILS_TO_FLIP) {
     // 翻转偏好：谁挂了就换另一条，10 分钟后再探
-    writeState({ prefer: via === "proxy" ? "direct" : "proxy", until: now + STICK_MS, fails: 0 })
+    setPref({ prefer: via === "proxy" ? "direct" : "proxy", until: now + STICK_MS, fails: 0 })
   } else {
-    writeState({ prefer: s.prefer, until: s.until ?? 0, fails: nextFails })
+    setPref({ prefer: current.prefer, until: current.until ?? 0, fails: nextFails })
   }
 }
 
@@ -578,43 +594,54 @@ export async function httpFetch(input, init = {}) {
   if (directTransport() === "fetch") return directFetch(input, init)
   const url = typeof input === "string" ? input : input?.url ?? String(input)
   const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
+  // 默认 3 次尝试；计费 POST 由调用方显式传 retry: 0
+  const retries = init?.retry === undefined ? 2 : Math.max(0, Math.floor(Number(init.retry) || 0))
 
+  let host = "default"
+  try {
+    host = new URL(url).hostname || "default"
+  } catch {
+    /* 非绝对 URL：使用默认作用域 */
+  }
   const s = readState()
-  const sticky = Number(s.until) > Date.now() ? s.prefer : ""
+  const pref = prefOf(s, host)
+  const sticky = Number(pref.until) > Date.now() ? pref.prefer : ""
   // 直连能解析（DoH 缓存）时它比代理快 3 倍；只有直连确实挂过才用代理
   const first = sticky || "direct"
   const order = first === "proxy" ? ["proxy", "direct"] : ["direct", "proxy"]
 
   let lastErr = null
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= retries + 1; attempt++) {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError")
 
     for (const via of order) {
       if (via === "proxy") {
         try {
           const r = await globalThis.fetch(input, init)
-          noteResult("proxy", true)
+          noteResult("proxy", true, host)
           return r
         } catch (err) {
           lastErr = err
-          if (init?.signal?.aborted) throw err
-          noteResult("proxy", false)
+          // 取消不是「链路坏了」：不参与偏好翻转
+          if (init?.signal?.aborted || err?.name === "AbortError") throw err
+          noteResult("proxy", false, host)
           continue
         }
       }
 
+      const budgetMs = Number(init?.ttfbMs) > 0 ? Number(init.ttfbMs) : DIRECT_BUDGET_MS
       const budget = new AbortController()
-      const timer = setTimeout(() => budget.abort(), DIRECT_BUDGET_MS)
+      const timer = setTimeout(() => budget.abort(), budgetMs)
       timer.unref?.()
       const signal =
         init?.signal && typeof AbortSignal.any === "function"
           ? AbortSignal.any([init.signal, budget.signal])
-          : init?.signal
+          : budget.signal
       try {
         // 先解析出 IP（缓存命中就不发请求），再直连 IP + SNI 域名
         let ip = ""
         try {
-          ip = await resolveViaDoH(new URL(url).hostname)
+          ip = await resolveViaDoH(new URL(url).hostname, signal)
         } catch {
           ip = ""
         }
@@ -624,11 +651,12 @@ export async function httpFetch(input, init = {}) {
           signal,
           connectHost: ip || undefined,
         })
-        noteResult("direct", true)
+        noteResult("direct", true, host)
         return r
       } catch (err) {
         lastErr = err
-        noteResult("direct", false)
+        if (init?.signal?.aborted || err?.name === "AbortError") throw err
+        noteResult("direct", false, host)
       } finally {
         clearTimeout(timer)
       }

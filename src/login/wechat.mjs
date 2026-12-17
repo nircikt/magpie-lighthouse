@@ -22,6 +22,7 @@ import http from "node:http"
 import os from "node:os"
 
 import { SESSION_COOKIE, normalizeSessionValue } from "./cookie.mjs"
+import { redactSecrets } from "../errors.mjs"
 
 /** 新版站点（`__Secure-ot_session` 在这里铸）。 */
 export const OAUTH_BASE = "https://orcaterm.ai"
@@ -142,7 +143,7 @@ export function looksLikeAccessToken(s) {
  * 可反复使用的长效凭据。
  */
 const REFRESH_TOKEN_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d{1,6}\.[A-Za-z0-9_-]{43}$/
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d{1,10}\.[A-Za-z0-9_-]{40,44}$/i
 
 /**
  * 像不像官方长效 refreshToken。
@@ -249,7 +250,7 @@ export async function issueAccessToken({
   if (!token) {
     throw new LoginError(
       "NO_TOKEN",
-      `换 token 的响应里没有 AccessToken（HTTP ${res?.status ?? 0}）：${text.slice(0, 160)}`,
+      `换 token 的响应里没有 AccessToken（HTTP ${res?.status ?? 0}）：${redactSecrets(text).slice(0, 160)}`,
     )
   }
 
@@ -343,7 +344,7 @@ export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = h
   if (!d || Number(json?.code ?? 0) !== 0 || !d.appid || !d.redirect_uri || !d.state || !d.scope) {
     throw new LoginError(
       "CONFIG_FAILED",
-      `微信登录配置读不到（HTTP ${res?.status ?? 0}）：${String(json?.message ?? text.slice(0, 120))}`,
+      `微信登录配置读不到（HTTP ${res?.status ?? 0}）：${redactSecrets(String(json?.message ?? text)).slice(0, 160)}`,
     )
   }
   return { appid: d.appid, redirectUri: d.redirect_uri, state: d.state, scope: d.scope }
@@ -668,7 +669,7 @@ export const FATAL_AUTH_RE = /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000|SESSION_
  * @returns {LoginError}
  */
 function issueFailure(message) {
-  const msg = String(message ?? "")
+  const msg = redactSecrets(message)
   if (FATAL_AUTH_RE.test(msg)) {
     return new LoginError(
       "EXPIRED",

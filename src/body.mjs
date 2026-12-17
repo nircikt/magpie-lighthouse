@@ -11,7 +11,7 @@
 // ⚠ `historyMessages` 恒空：那个字段的条目类型在 `type` 而不是 `role`，填错上游在它自己
 //    handler 里 `[type] is not a function`；填对了它也会把历史回显进答案里。
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import {
   DEFAULT_MODEL,
@@ -33,15 +33,34 @@ const HISTORY_CLOSE = "[end of earlier conversation]"
 
 /** 空输入也得给点东西：上游 `input.input` 为空会直接 400/空回复。 */
 const NO_INPUT_NOTE = "(no content was given; ask briefly what is needed)"
+/** 上一轮以 assistant 结尾（「继续」请求）时给上游的输入占位。 */
+const CONTINUE_NOTE = "(no new user text; continue from the previous assistant message)"
+/** system 单独预算：它会在 emphasisPrompt 与 input 前缀各放一份，不能无限长。 */
+const SYSTEM_BUDGET_CHARS = 16_000
+/** 单条输入被硬截断时留的标记。 */
+const TRUNC_NOTE = "\n…[truncated to fit the input budget]"
 
 const THINKING_BY_ID = new Map(modelSpecs().map((s) => [s.id, s.thinking]))
+
+/**
+ * 宿主 / harness 追加的「提醒」消息常以 user 角色出现（`<system-reminder>`、
+ * `[harness reminder]`）。它不是用户这一轮的问题，不能抢走 input 落点。
+ */
+const INJECTED_USER_RE =
+  /^\s*(?:<(?:system[-_ ]?reminder|harness[-_ ]?reminder)\b|\[(?:system|harness)[-_ ]?reminder\]|<harness\b)/i
+
+function isInjectedUser(message) {
+  if (message?.injected === true || message?.metadata?.injected === true) return true
+  if (/reminder|injected/i.test(String(message?.name ?? ""))) return true
+  return INJECTED_USER_RE.test(textOf(message?.content))
+}
 
 /**
  * 把一条 message 的 content 摊成纯文本。
  * 图片块换成 `"[image]"` 占位：presence 要让模型知道有图（真图走 files[]），
  * 但不能把 base64 灌进提示词里（几十万字符，直接把上下文顶爆）。
  */
-function textOf(content) {
+function textOf(content, { vision = true } = {}) {
   if (typeof content === "string") return content
   if (Array.isArray(content)) {
     return content
@@ -49,7 +68,9 @@ function textOf(content) {
         if (typeof part === "string") return part
         if (!part || typeof part !== "object") return ""
         if (typeof part.text === "string") return part.text
-        if (part.type === "image_url" || part.type === "image" || part.type === "input_image") return "[image]"
+        if (part.type === "image_url" || part.type === "image" || part.type === "input_image") {
+          return vision ? "[image]" : "[image omitted: this model cannot see images]"
+        }
         return ""
       })
       .filter(Boolean)
@@ -106,20 +127,24 @@ export function trimTranscript(
     return { messages: list, trimmed: false, dropped: 0, beforeChars, afterChars: beforeChars }
   }
 
-  const kept = list.slice()
   /** 非 system 的条数：`keepTurns` 按「条」算（一条 = transcript 里一行）。 */
-  let turns = kept.reduce((n, m) => n + (isSystemRole(m) ? 0 : 1), 0)
+  let turns = list.reduce((n, m) => n + (isSystemRole(m) ? 0 : 1), 0)
   let afterChars = beforeChars
   let dropped = 0
+  let cut = 0
 
-  while (turns > 1 && (afterChars > targetChars || turns > keepTurns)) {
-    const idx = kept.findIndex((m) => !isSystemRole(m))
-    if (idx < 0) break
-    afterChars -= charsOf(kept[idx])
-    kept.splice(idx, 1)
-    turns -= 1
-    dropped += 1
+  // 单次扫描找切点（旧的「每次 findIndex + splice」在几千条消息时是 O(n²)）。
+  // system 永远保留，所以切点前的 system 条目会被 filter 收回。
+  while (cut < list.length && turns > 1 && (afterChars > targetChars || turns > keepTurns)) {
+    const message = list[cut]
+    if (!isSystemRole(message)) {
+      afterChars -= charsOf(message)
+      turns -= 1
+      dropped += 1
+    }
+    cut += 1
   }
+  const kept = cut === 0 ? list.slice() : list.filter((message, index) => index >= cut || isSystemRole(message))
 
   return {
     messages: kept,
@@ -206,8 +231,12 @@ function extFor(media) {
 function fileFromDataUri(raw, index) {
   const m = /^data:([^;,]+)?(;base64)?,(.*)$/is.exec(raw)
   if (!m) return null
-  const media = String(m[1] ?? "").toLowerCase()
+  const declared = String(m[1] ?? "").toLowerCase()
+  // `image/jpg` 是常见别名，上游只认 image/jpeg
+  const media = declared === "image/jpg" ? "image/jpeg" : declared
   if (!ALLOWED_MIME.has(media)) return null // 非白名单 MIME：上游会拒
+  // 只有显式 `;base64` 才是 base64；裸露的 `AAAA` 不是可解码字节，别猜
+  if (String(m[2] ?? "").toLowerCase() !== ";base64") return null
   const base64 = String(m[3] ?? "").replace(/\s+/g, "")
   if (!base64) return null
   // 只在本地解一次拿真实字节数（限额用）；发上去的仍是**裸 base64 字符串**
@@ -243,14 +272,18 @@ export function toInputFiles(messages) {
     if (!Array.isArray(content)) continue
     for (const part of content) {
       const url = imageUrlOf(part)
-      if (!url || seen.has(url)) continue
+      if (!url) continue
       const file = fileFromDataUri(url, out.length + 1)
       if (!file) continue
+      // 以「归一后的字节」去重：同一张图只是多了换行/空白时不该重复发送；
+      // 同时用哈希当 key，避免把几十 MB 的 data URI 原串留作 Map 键。
+      const hash = createHash("sha1").update(file.bytes).digest("hex")
+      if (seen.has(hash)) continue
+      seen.add(hash) // 先登记再判限额：超限图不会在后续轮次被反复解码
       const size = file.size ?? 0
       if (size > IMAGE_LIMITS.singleBytes) continue
       if (out.length >= IMAGE_LIMITS.count) return out
       if (total + size > IMAGE_LIMITS.totalBytes) return out
-      seen.add(url)
       total += size
       const { size: _drop, ...entry } = file // size 只用于限额，不发给上游
       out.push(entry)
@@ -273,11 +306,29 @@ export function clampMaxTokens(value) {
 }
 
 /**
+ * 请求侧的思考开关。
+ *
+ * 规则：只允许把「静态表里会思考」的模型关掉；不允许给静态表关闭的模型强开
+ * （给不支持思考的模型开它，上游会回空正文）。关闭的写法兼容常见的几种：
+ * `reasoning_effort:"none"`、`thinking:false`、`thinking:{type:"disabled"}`、
+ * `enable_thinking:false`。
+ */
+export function resolveThinking(body, specThinking) {
+  if (!specThinking) return false
+  if (body?.enable_thinking === false || body?.enableThinking === false) return false
+  const raw = body?.reasoning_effort ?? body?.reasoningEffort ?? body?.thinking
+  if (raw === false || raw === "none" || raw === "off") return false
+  if (raw && typeof raw === "object" && (raw.type === "disabled" || raw.enabled === false || raw.enable === false)) {
+    return false
+  }
+  return true
+}
+
+/**
  * OpenAI body → 上游 body。
  *
  * @param {any} body OpenAI 兼容请求体（`{ model, messages, ... }`）
- * @param {{ conversationId?: string, userId?: string, toolPrompt?: string }} options
- *   `toolPrompt` 是工具桥接清单（由 loader 生成），和 system 一起进 `emphasisPrompt`。
+ * @param {{ conversationId?: string, userId?: string }} options
  * @returns {{
  *   conversationId: string, user: object, input: object, stream: true, emphasisPrompt: string
  * }}
@@ -286,11 +337,19 @@ export function clampMaxTokens(value) {
  *   是因为腾讯这套接口对未知字段零容忍（额度接口多一个字段就回 `property xxx should not exist`），
  *   而 `JSON.stringify` 正是 loader 发给上游的那一步 —— 不可枚举就不会多发一份。
  */
-export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" } = {}) {
+export function toUpstreamBody(body, { conversationId, userId } = {}) {
   const rawMessages = Array.isArray(body?.messages) ? body.messages : []
   const { messages } = trimTranscript(rawMessages)
 
-  const systemText = extractSystem(messages)
+  const modelId = canonicalModelId(body?.model ?? DEFAULT_MODEL)
+  const vision = supportsImages(modelId)
+  const specThinking = THINKING_BY_ID.get(modelId) ?? false
+  const thinking = resolveThinking(body, specThinking)
+
+  let systemText = extractSystem(messages)
+  if (systemText.length > SYSTEM_BUDGET_CHARS) {
+    systemText = `${systemText.slice(0, SYSTEM_BUDGET_CHARS)}\n…[system truncated]`
+  }
   const files = toInputFiles(messages)
 
   /** transcript 轮次：`role` 决定它印成 `user:` 还是 `assistant:`，`kind` 只用来判断输入落点。 */
@@ -300,36 +359,46 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
     if (isSystemRole(message)) continue
 
     if (role === "tool") {
-      const text = textOf(message?.content).trim()
-      if (text) {
-        const id = message?.tool_call_id ?? ""
-        turns.push({ role: "user", kind: "tool", content: `[tool result ${id}]\n${text}` })
-      }
+      // 空结果也要留一轮：agent 循环里「执行成功但没有输出」与「没有执行」是两件事，
+      // 丢掉空结果会让下一轮把上一条工具调用当成用户提问。
+      const text = textOf(message?.content, { vision }).trim()
+      const id = message?.tool_call_id ?? ""
+      turns.push({ role: "user", kind: "tool", content: `[tool result ${id}]\n${text || "(empty)"}` })
       continue
     }
 
     if (role === "assistant") {
-      const text = textOf(message?.content).trim()
+      const text = textOf(message?.content, { vision }).trim()
       if (text) turns.push({ role: "assistant", kind: "assistant", content: text })
       const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
       if (calls.length) {
         const desc = calls
-          .map((c) => `${c?.function?.name ?? "tool"}(${c?.function?.arguments ?? ""})`)
+          .map((c) => {
+            const args = c?.function?.arguments
+            const argsText = typeof args === "string" ? args : JSON.stringify(args ?? {})
+            const callId = c?.id ? ` id=${c.id}` : ""
+            return `${c?.function?.name ?? "tool"}(${argsText})${callId}`
+          })
           .join("\n")
         turns.push({ role: "assistant", kind: "call", content: `[called tool]\n${desc}` })
       }
       continue
     }
 
-    turns.push({ role: "user", kind: "user", content: textOf(message?.content) })
+    const text = textOf(message?.content, { vision }).trim()
+    if (!text) continue
+    // harness 注入的提醒保留在历史里，但不参与「本轮提问」的选择
+    turns.push({ role: "user", kind: isInjectedUser(message) ? "reminder" : "user", content: text })
   }
 
   // 这一轮的「提问」落在哪条上：
   //   · 最后一条是工具结果 / 工具调用 → 就是它（agent 循环：模型必须先看到工具结果才能继续）
-  //   · 否则 → 最后一条 user 消息（聊天重放：assistant 那条是要被继续的回答，不是问题）
+  //   · 否则 → 最后一条有实质内容的 user 消息（跳过空消息与 harness 提醒）
+  //   · 只有 assistant 结尾（用户点「继续」）→ 全部进历史，input 给一个继续占位
   // 其余全部当历史写进 transcript。上游没有结构化历史可用，这是唯一能保住上下文的办法。
   const last = turns.length - 1
   let inputIdx = -1
+  let inputText = ""
   if (last >= 0 && (turns[last].kind === "tool" || turns[last].kind === "call")) {
     inputIdx = last
   } else {
@@ -339,11 +408,12 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
         break
       }
     }
-    if (inputIdx < 0) inputIdx = last
   }
 
-  const inputText = inputIdx >= 0 ? turns[inputIdx].content : ""
-  const history = inputIdx > 0 ? turns.slice(0, inputIdx) : []
+  if (inputIdx >= 0) inputText = turns[inputIdx].content
+  else if (turns.some((turn) => turn.kind === "assistant")) inputText = CONTINUE_NOTE
+
+  const history = inputIdx > 0 ? turns.slice(0, inputIdx) : inputIdx === -1 ? turns.slice() : []
 
   const transcript = history
     .filter((t) => (t.content ?? "").trim())
@@ -355,16 +425,31 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
   // system 进 input.input 的那一份只是兜底 —— 真正的注入点是 emphasisPrompt。
   const systemPrefix = systemText ? `${SYSTEM_OPEN}\n${systemText}\n${SYSTEM_CLOSE}\n\n` : ""
 
+  // 硬预算：单条超长输入 / 全 system 会话都不能把请求撑爆。
+  // 先按「整条历史行」丢最老的，再把仍超长的输入截断（保留头，尾部加标记）。
+  const historyLines = transcript.slice()
   let content = systemPrefix + transcriptPrefix + (inputText ?? "")
-  if (!content.trim()) content = systemPrefix ? `${systemPrefix}${NO_INPUT_NOTE}` : NO_INPUT_NOTE
+  while (historyLines.length && content.length > TRIM_THRESHOLD_CHARS) {
+    historyLines.shift()
+    const rest = historyLines.length ? `${HISTORY_OPEN}\n${historyLines.join("\n")}\n${HISTORY_CLOSE}\n\n` : ""
+    content = systemPrefix + rest + (inputText ?? "")
+  }
+  if (content.length > TRIM_THRESHOLD_CHARS) {
+    const room = Math.max(0, TRIM_THRESHOLD_CHARS - (systemPrefix + (historyLines.length ? `${HISTORY_OPEN}\n${historyLines.join("\n")}\n${HISTORY_CLOSE}\n\n` : "")).length - TRUNC_NOTE.length)
+    inputText = `${(inputText ?? "").slice(0, room)}${TRUNC_NOTE}`
+    content = systemPrefix + (historyLines.length ? `${HISTORY_OPEN}\n${historyLines.join("\n")}\n${HISTORY_CLOSE}\n\n` : "") + inputText
+  }
+  if (!inputText.trim()) {
+    const note = NO_INPUT_NOTE
+    content = systemPrefix + (historyLines.length ? `${HISTORY_OPEN}\n${historyLines.join("\n")}\n${HISTORY_CLOSE}\n\n` : "") + note
+  }
 
-  // 服务端高优先级槽位：system + 工具清单。空串是合法的（= 不注入）。
-  const emphasisPrompt = [systemText, String(toolPrompt ?? "").trim()].filter(Boolean).join("\n\n")
+  // 服务端高优先级槽位：system。空串是合法的（= 不注入）。
+  // 上游不执行客户端工具，本插件也不做工具桥 —— 这里只放 system。
+  const emphasisPrompt = systemText
 
-  const modelId = canonicalModelId(body?.model ?? DEFAULT_MODEL)
-  const thinking = THINKING_BY_ID.get(modelId) ?? false
   // 模型不带视觉就主动丢图：glm-5.3 收到 files 会硬 400，hy3 收下但乱答（ref-dsh-proxy 实测）
-  const usableFiles = supportsImages(modelId) ? files : []
+  const usableFiles = vision ? files : []
 
   const upstream = {
     conversationId: conversationId || newConversationId(),

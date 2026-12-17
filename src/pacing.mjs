@@ -41,11 +41,15 @@ export function createPacer({
 } = {}) {
   // 负数 / 非数一律当 0（= 关闭该闸），别让一个坏配置把所有请求卡死
   const gap = Number.isFinite(minIntervalMs) && minIntervalMs > 0 ? minIntervalMs : 0
+  // ⚠ 默认容量 1（严格按 6s 间隔）：容量=10 的令牌桶在首分钟能发 19 次
+  // （0ms 十次 + 6..54s 九次），超过上游 10 次/分钟的硬限。需要突发时用
+  // `capacity` 选项或 `LIGHTHOUSE_BURST` 显式放开，并自行承担 429。
+  const envBurst = Number(String(process.env.LIGHTHOUSE_BURST ?? "").trim())
   const cap =
     Number.isFinite(capacity) && capacity > 0
       ? Math.floor(capacity)
       : gap > 0
-        ? Math.max(1, Math.round(60_000 / gap))
+        ? Math.max(1, Number.isFinite(envBurst) && envBurst > 0 ? Math.floor(envBurst) : 1)
         : 1
   const penalty = Number.isFinite(penaltyMs) && penaltyMs > 0 ? penaltyMs : 0
   const clock = typeof now === "function" ? now : Date.now

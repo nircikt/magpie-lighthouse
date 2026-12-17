@@ -1,3 +1,65 @@
+## 0.2.6 — 2026-12-18
+
+**红队审计后的可靠性修复（传输 / 协议解析 / 请求体 / 额度 / 续期）**
+
+### 传输与重试
+
+- 聊天 POST **不再自动重放**：去掉 loader 的 3 次循环，`httpFetch` 新增 `retry` 选项（chat 传 0）。
+  之前最坏 3×3×2 = 18 次同一请求，请求已发出但响应头前 RST 时会重复计费/重复会话。
+- `httpFetch` 的 800ms 预算改为始终生效（无宿主 signal 也生效），并支持 `ttfbMs`；DoH 查询同样受预算约束。
+- `noteResult` 改为合并写，不再覆盖 DoH 缓存；取消（AbortError）不再翻转传输偏好。
+- loader 增加 25s 首字节预算；`peekBody` 不再把取消吞成“空响应”（499 与 502 分开）。
+- 流式首帧就是错误信封时（`: {"code":429}`），在返回 200 之前分流成 429/401。
+- HTML 登录页映射为 401 + `X-Magpie-Sign-In: expired`；其它 HTML 仍 502。
+- 裸 HTTP 429 也会 penalize 并带 `Retry-After`。
+
+### SSE / 协议解析
+
+- 改成标准 SSE 事件解析：空行分隔、多行 `data:` 用 `\n` 拼接、`event/id/retry` 字段、CRLF/CR 都认。
+- 未终止事件 4MiB 硬上限；`buf` 增量扫描，去掉每个 chunk 从 0 重扫的 O(n²)。
+- 正文开始后出现 HTML/纯文本/错误信封不再静默吞掉；首字节后错误改为 SSE error 帧 + `[DONE]`。
+- `[ABORTED]` 标 `finish_reason:"length"`，不再伪装 `stop`；`[DONE]` 后停止消费。
+- 取消会直接 `reader.cancel()` 上游，不再等下一块。
+- 信封只在带 `taskCompletion` 时剥；普通 `{"action":"restart"}` 不再被误删；整段替换时不再丢第一个字；围栏最多按住 256 字符。
+- `ask/review` 信封取出问题文本；`reasoning` 只在请求显式要求时透出，不再把思考兜底成答案。
+- usage：优先用上游上报；没有才估算，prompt 不再恒 0；非流式也返回 usage。
+
+### 请求体 / 模型
+
+- 本轮提问跳过空 user 与 harness 注入的 `<system-reminder>`；空 tool 结果保留 `(empty)`。
+- 只有 assistant 结尾时给“继续”占位；只有 system 时补兜底提示。
+- system 16k 预算 + 输入硬预算（`LIGHTHOUSE_TRIM_CHARS` 与 body 层统一），全 system/单条超长不再绕过裁剪。
+- tool_calls 参数对象用 `JSON.stringify`，带上 call id；裁剪改为单次扫描（O(n)）。
+- 图片：`image/jpg` 归一为 jpeg、必须显式 `;base64`、按字节哈希去重、非视觉模型不再看到 `[image]`。
+- 思考开关支持请求侧 `reasoning_effort:"none"` / `thinking:false`；模型表 `capabilities.output` 补齐五类布尔，provider 顶层补 `toolcall:false`。
+- 倍率读取加 10 分钟缓存 + 失败 60s + 单飞 + stale-on-error。
+- `max_tokens` 不再假装生效（上游没有该字段），README 写明边界。
+
+### 账号 / 续期 / 额度
+
+- `refresh` 增加同账号单飞，避免一次性 refreshToken 被并发双消费。
+- JWT 仍有效时续期被拒一律 `kept`（不再区分有无长效凭据），成功续期清掉旧的 `signIn:"kept"` 与 `lastRefreshError`。
+- 续期 guard 45 分钟（> 宿主 lead 上限 40 分钟），错误文本统一 `redactSecrets`（URL 查询串 / cookie / JWT / csrfCode）。
+- loader 对残缺 cookie 不再猜成 Bearer；cookie 必须 uin+skey 成对。
+- `pluginOptions()` 读对 package.json；`REFRESH_TOKEN_RE` 支持大写 UUID / 7–10 位计数 / 40–44 尾。
+- 额度缓存 60s/5s + 单飞；`limitTotal=0` 不再输出 `used:0`（省略百分比）；失败返回 `signIn:"kept"`；unmapped 先认业务码。
+
+### 工具桥
+
+**删除工具桥（`LIGHTHOUSE_TOOLS_BRIDGE` / `X-OrcaTerm-Bridge` / `X-OrcaTerm-Unsupported-Tools`）**
+
+原因：上游不执行客户端工具，原桥接只把「Bash → execute_command」之类的映射写进
+`emphasisPrompt`，输出侧没有任何把上游原生工具信封回译成 `tool_calls` 的实现；同时模型表
+声明 `toolcall: false`。结果是「告诉模型可以调，但没有执行层」，客户端传 `tools` 只会污染
+提示词。现在客户端传入的 `tools` 一律忽略，不注入提示词、不透出桥接头。
+
+- 移除 `src/context.mjs` 的 `TOOLS_BRIDGE`；`loader` 的 `bridgeLevel` / `bridgePlan` /
+  `toolPrompt` / `X-OrcaTerm-Bridge` 响应头全部删除
+- `toUpstreamBody()` 的 `emphasisPrompt` 只放 system；误传 `toolPrompt` 也会被忽略
+- 文档与自检同步：`docs/REFERENCE.md` 删除桥接表/环境变量/边界条目，`scripts/check.mjs`
+  增加「桥接头不得回归」断言
+- 测试同步：原工具桥用例改为「tools 忽略 + 无桥接头」回归
+
 ## 0.2.5 — 2026-12-16
 
 - 修正 Magpie 额度窗口契约：`used` 是百分比、`amount` 是实际积分用量，避免将已用积分误当百分比导致余额显示为 0。

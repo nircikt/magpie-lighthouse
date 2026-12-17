@@ -23,6 +23,9 @@
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
 import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, looksLikeRefreshToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
+import { redactSecrets } from "../errors.mjs"
+
+const INFLIGHT_KEY = Symbol.for("magpie.lighthouse.refreshInflight")
 
 /**
  * 「还新鲜就先不动网络」的阈值 —— 必须**明显大于**宿主的 `refreshLead`。
@@ -34,7 +37,7 @@ import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAcces
  *   取 40 分钟：到点续期一定放行，而宿主启动/加载时（token 刚发、剩 ~2 小时）
  *   不会白换一次。
  */
-export const REFRESH_LEAD_GUARD_MS = 40 * 60 * 1000
+export const REFRESH_LEAD_GUARD_MS = 45 * 60 * 1000
 
 /** 登录真失效的判据（与 wechat.mjs FATAL_AUTH_RE 同源）。 */
 const FATAL_RE = FATAL_AUTH_RE
@@ -186,8 +189,26 @@ function kept(reason, code, original) {
   return mergeCreds(original, {
     signIn: "kept",
     lastRefreshAt: Date.now(),
-    metadata: { lastRefreshError: { code: code || "REFRESH_FAILED", message: reason || "续期失败" } },
+    metadata: {
+      lastRefreshError: {
+        code: code || "REFRESH_FAILED",
+        message: redactSecrets(reason || "续期失败").slice(0, 300),
+      },
+    },
   })
+}
+
+/**
+ * 成功续期：写入新凭据，同时清掉上一次失败留下的 `signIn:"kept"` 与 `lastRefreshError`。
+ * 否则账号明明已经续上，宿主还会继续显示旧错误（甚至不落库新 token）。
+ */
+function success(original, patch) {
+  const merged = mergeCreds(original, patch)
+  delete merged.signIn
+  if (merged.metadata && typeof merged.metadata === "object") {
+    delete merged.metadata.lastRefreshError
+  }
+  return merged
 }
 
 /** 终局失效才 expired；其余抖动一律 kept（不伪造新 token）。 */
@@ -246,7 +267,7 @@ export async function refreshAccount(creds, options = {}) {
         timeoutMs: options.timeoutMs,
         refreshToken,
       })
-      return mergeCreds(original, {
+      return success(original, {
         access: renewed.accessToken,
         // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
         ...(renewed.refreshToken ? { refresh: renewed.refreshToken } : {}),
@@ -268,7 +289,7 @@ export async function refreshAccount(creds, options = {}) {
         timeoutMs: options.timeoutMs,
         now,
       })
-      return mergeCreds(original, {
+      return success(original, {
         access: issued.accessToken,
         expires: issued.expiresAt,
         metadata: {
@@ -285,19 +306,17 @@ export async function refreshAccount(creds, options = {}) {
     // ② 老账号（只有 2 小时 JWT、手里没有长效凭据）：只能拿 accessToken 去换。
     //   上游只在临期窗口内认这条路，过期后整条会话回收 → SESSION_EXPIRED。
     const renewed = await refreshOAuthToken(token, { base, fetchImpl, now, timeoutMs: options.timeoutMs })
-    return mergeCreds(original, {
+    return success(original, {
       access: renewed.accessToken,
       expires: renewed.expiresAt,
       metadata: { expires: renewed.expiresAt, refreshedAt: now() },
     })
   } catch (err) {
-    // 老账号（无长效凭据）续期被拒时，只要自己这枚 JWT 还没过期就还能聊天：
-    // 此时标 expired 会把好账号打死（社区 issue #675 里 0.1.5 修的正是这个）。
-    if (!refreshToken && !session) {
-      const exp = expiryOf(original, now)
-      if (exp && exp > now()) {
-        return kept(String(err?.message ?? err ?? "续期失败"), "SESSION_EXPIRED_UNRENEWABLE", original)
-      }
+    // 只要自己这枚 JWT 还没过期，就还能聊天：续期被拒不是「账号已死」。
+    // 这条对有无长效凭据的账号都成立（有 RT 也可能被上游误判/轮换竞态）。
+    const exp = expiryOf(original, now)
+    if (exp && exp > now()) {
+      return kept(String(err?.message ?? err ?? "续期失败"), "REFRESH_REJECTED_BUT_LIVE", original)
     }
     return refreshFailure(err, original)
   }
@@ -321,7 +340,16 @@ export async function refreshAccount(creds, options = {}) {
 export function refreshHook(options = {}) {
   return async (authOrGetter, _provider) => {
     const creds = typeof authOrGetter === "function" ? await authOrGetter() : authOrGetter
-    return refreshAccount(creds, options)
+    // 同一账号并发 refresh 必须单飞：一次性 refreshToken 被两个请求同时消费时，
+    // 一个会成功轮换、另一个拿到 INVALID_REFRESH_TOKEN，最坏把好账号标成需重登。
+    const key = String(
+      creds?.uid ?? creds?.accountId ?? creds?.metadata?.openid ?? creds?.refresh ?? creds?.access ?? "",
+    )
+    const inflight = (globalThis[INFLIGHT_KEY] ??= new Map())
+    if (inflight.has(key)) return inflight.get(key)
+    const task = refreshAccount(creds, options).finally(() => inflight.delete(key))
+    inflight.set(key, task)
+    return task
   }
 }
 

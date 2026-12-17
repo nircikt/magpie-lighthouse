@@ -1,9 +1,12 @@
 import { afterEach, test } from "node:test"
 import assert from "node:assert/strict"
 import { __setHttpFetchForTest } from "../src/net.mjs"
-import { parseQuota, QUOTA_URL, usageHook } from "../src/hooks/usage.mjs"
+import { __resetUsageCache, parseQuota, QUOTA_URL, usageHook } from "../src/hooks/usage.mjs"
 
-afterEach(() => __setHttpFetchForTest(null))
+afterEach(() => {
+  __setHttpFetchForTest(null)
+  __resetUsageCache()
+})
 
 const AUTH = { access: "test-access", metadata: { kind: "oauth" } }
 const COOKIE_AUTH = { access: "uin=o1; skey=test-key", metadata: { kind: "cookie" } }
@@ -48,6 +51,13 @@ test("spent credits and unpublished cycle dates are handled without invented dat
   assert.equal(result.amount, 233.2965)
   assert.equal(result.resetsAt, undefined)
   assert.equal(result.startsAt, undefined)
+})
+
+test("limitTotal=0 never becomes used:0 — the percentage is omitted, live usage is kept", () => {
+  const result = parseQuota(envelope({ ...quota, limitTotal: 0 }), "lighthouse")
+  assert.equal(result.used, undefined)
+  assert.equal(result.limit, undefined)
+  assert.equal(result.amount, 233.2965)
 })
 
 test("usage reads its exact agent and sends the official OAuth header", async () => {
@@ -99,9 +109,13 @@ test("network failures, partial bodies, malformed JSON and vendor errors stay un
     () => Response.json({ ...unmapped, message: "额度不足" }),
   ]) {
     let requests = 0
+    __resetUsageCache()
     __setHttpFetchForTest(async () => { requests += 1; return response() })
     const result = await usageHook()(AUTH)
-    assert.deepEqual(result, { windows: [{ name: "Lighthouse 积分", display: "额度未知", aside: true }] })
+    assert.deepEqual(result, {
+      windows: [{ name: "Lighthouse 积分", display: "额度未知", aside: true }],
+      signIn: "kept",
+    })
     assert.equal(requests, 1)
   }
 })
@@ -121,4 +135,35 @@ test("missing credentials and a rejected getter do not send requests", async () 
   for (const input of [null, undefined, {}, () => { throw new Error("not signed in") }]) {
     assert.equal((await usageHook()(input)).windows[0].display, "未登录")
   }
+})
+
+test("usage caches success for 60s and failure for 5s, and dedupes in-flight reads", async () => {
+  let ok = 0
+  __setHttpFetchForTest(async () => {
+    ok += 1
+    return Response.json(envelope())
+  })
+  await usageHook()(AUTH)
+  await usageHook()(AUTH)
+  assert.equal(ok, 1)
+
+  __resetUsageCache()
+  let failed = 0
+  __setHttpFetchForTest(async () => {
+    failed += 1
+    throw new Error("socket hang up")
+  })
+  await usageHook()(AUTH)
+  await usageHook()(AUTH)
+  assert.equal(failed, 1)
+
+  __resetUsageCache()
+  let inflight = 0
+  __setHttpFetchForTest(async () => {
+    inflight += 1
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    return Response.json(envelope())
+  })
+  await Promise.all([usageHook()(AUTH), usageHook()(AUTH)])
+  assert.equal(inflight, 1)
 })

@@ -104,18 +104,18 @@ test("system 进 emphasisPrompt（真槽位）+ input.input 前缀（兜底）",
   assert.ok(body.input.input.endsWith("看下磁盘"))
 })
 
-test("toolPrompt 与 system 一起进 emphasisPrompt；没有 system 时只剩工具清单", () => {
+test("emphasisPrompt 只放 system：即使调用方还传 toolPrompt 也不再注入（工具桥已删除）", () => {
   const withBoth = toUpstreamBody(
     { messages: [{ role: "system", content: "你是代理" }, { role: "user", content: "跑一下" }] },
     { toolPrompt: "可用工具：execute_command / fetch" },
   )
-  assert.equal(withBoth.emphasisPrompt, "你是代理\n\n可用工具：execute_command / fetch")
+  assert.equal(withBoth.emphasisPrompt, "你是代理")
 
   const onlyTools = toUpstreamBody(
     { messages: [{ role: "user", content: "跑一下" }] },
     { toolPrompt: "可用工具：execute_command" },
   )
-  assert.equal(onlyTools.emphasisPrompt, "可用工具：execute_command")
+  assert.equal(onlyTools.emphasisPrompt, "")
   assert.equal(onlyTools.input.input.includes(SYS_OPEN), false, "没有 system 就不要空的前缀块")
 
   const none = toUpstreamBody({ messages: [{ role: "user", content: "hi" }] })
@@ -348,4 +348,34 @@ test("clampMaxTokens：超过 8096 夹紧，没要求就不编一个", () => {
   assert.equal(clampMaxTokens(0), undefined)
   assert.equal(clampMaxTokens(-5), undefined)
   assert.equal(clampMaxTokens("abc"), undefined)
+})
+
+test("末尾的 harness reminder 不抢本轮提问；空 tool 结果保留；只有 system 给兜底提示", () => {
+  const reminder = toUpstreamBody({
+    messages: [
+      { role: "user", content: "帮我解释这段代码" },
+      { role: "user", content: "<system-reminder>Time sampled while preparing turn 2</system-reminder>" },
+    ],
+  })
+  assert.equal(reminder.input.input, "帮我解释这段代码")
+  assert.match(reminder.input.input, /解释/, "真实问题不能降级成 history")
+
+  const emptyTool = toUpstreamBody({
+    messages: [
+      { role: "user", content: "跑一下" },
+      { role: "assistant", content: "", tool_calls: [{ id: "call_1", function: { name: "Bash", arguments: { command: "true" } } }] },
+      { role: "tool", tool_call_id: "call_1", content: "" },
+    ],
+  })
+  assert.match(emptyTool.input.input, /\[tool result call_1\]\n\(empty\)/)
+
+  const onlySystem = toUpstreamBody({ messages: [{ role: "system", content: "你是代理" }] })
+  assert.match(onlySystem.input.input, /ask briefly what is needed/)
+})
+
+test("reasoning_effort:none 能关掉静态开启的思考", () => {
+  const body = toUpstreamBody({ model: "glm-5.3", reasoning_effort: "none", messages: [{ role: "user", content: "hi" }] })
+  assert.equal(body.user.setting.enableThinking, false)
+  const on = toUpstreamBody({ model: "glm-5.3", reasoning_effort: "high", messages: [{ role: "user", content: "hi" }] })
+  assert.equal(on.user.setting.enableThinking, true)
 })
