@@ -727,7 +727,14 @@ export function stripTrailingEnvelope(text) {
       .trim()
     try {
       const obj = JSON.parse(tail)
-      if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return raw.slice(0, idx).replace(/\s+$/, "")
+      const keep = raw.slice(0, idx).replace(/\s+$/, "")
+      if (isActionEnvelope(obj) && keep.trim()) return keep
+      // 尾部 ask/review 信封：保留正文，把问题文本接在后面，别把整段 JSON 透给用户
+      const action = String(obj.action ?? obj.Action ?? "").toLowerCase()
+      if ((action === "ask" || action === "review") && keep.trim()) {
+        const question = obj.question ?? obj.Question ?? obj.message ?? obj.Message ?? obj.content
+        if (typeof question === "string" && question.trim()) return `${keep}\n\n${question.trim()}`
+      }
     } catch {
       /* 从这里解析不成一个完整对象：试更靠前的开口 */
     }

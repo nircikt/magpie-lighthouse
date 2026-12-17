@@ -42,3 +42,18 @@ jobs:
 
       - name: 单元测试
         run: node --test --test-force-exit
+
+  bun:
+    name: bun（实验性，不阻塞）
+    runs-on: ubuntu-latest
+    # 宿主是 Bun，但 node:test 在 Bun 下的兼容度仍会变；先给信号，不挡发布
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Bun 自检
+        run: bun scripts/check.mjs
+      - name: Bun 测试
+        run: bun test

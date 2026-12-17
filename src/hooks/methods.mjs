@@ -366,7 +366,7 @@ function cookieMethod(options) {
          * @param {unknown} pasted 宿主把用户粘贴的内容作为第一个参数传进来
          * @param {unknown} maybeInput 某些宿主版本是 `callback(url, input)`
          */
-        async callback(pasted, maybeInput) {
+        async callback(pasted, maybeInput, signal) {
           const raw = pastedCredential(pasted, maybeInput)
           if (!raw) {
             throw new CookieError(
@@ -374,7 +374,7 @@ function cookieMethod(options) {
               "没有收到粘贴内容。请粘贴 `uin=o…; skey=…`，或 `__Secure-ot_session` 的值。",
             )
           }
-          return credsFromPasted(raw, options)
+          return credsFromPasted(raw, options, signal)
         },
       }
     },
@@ -392,12 +392,12 @@ function cookieMethod(options) {
  * @param {string} raw
  * @param {object} options
  */
-async function credsFromPasted(raw, options) {
+async function credsFromPasted(raw, options, signal) {
   const parsed = tryParseCookie(raw)
   if (parsed.ok) return cookieCreds(parsed.creds)
 
   const sessionValue = extractSession(raw)
-      if (sessionValue) return oauthFromSession(sessionValue, options, null, options.signal)
+      if (sessionValue) return oauthFromSession(sessionValue, options, null, signal ?? options.signal)
 
   throw new CookieError(
     parsed.code,

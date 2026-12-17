@@ -970,6 +970,21 @@ grp("⑩ 静态探针（发布前必过）")
 
   const entrySrc = readText(join(ROOT, "index.mjs")) ?? ""
   ok(!/_internal/.test(entrySrc), "生产入口不导出测试钩子", "测试钩子不该出现在插件公开面")
+
+  // 运行时断言：不只查字符串，直接调一次纯函数
+  const { failureResponse } = await import("../src/hooks/response.mjs")
+  const rate = await failureResponse(JSON.stringify({ code: 429, message: "too many" }))
+  ok(
+    rate.status === 429 && rate.headers.get("retry-after") === "60",
+    "failureResponse 运行时：429 + Retry-After",
+    `实际 ${rate.status} / ${rate.headers.get("retry-after")}`,
+  )
+  const { parseQuota } = await import("../src/hooks/usage.mjs")
+  const quota = parseQuota(
+    { code: 0, data: [{ agentIds: ["lighthouse"], limitTotal: 0, usedInput: 1, usedOutput: 2 }] },
+    "lighthouse",
+  )
+  ok(quota && quota.used === undefined && quota.limit === undefined, "parseQuota 运行时：limitTotal=0 不输出 used:0")
 }
 
 const fails = results.filter((r) => r.level === "fail")

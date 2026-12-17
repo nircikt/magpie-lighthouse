@@ -515,3 +515,11 @@ test("LIGHTHOUSE_REASONING：off 永不透出，always 全透出，默认按请�
   assert.equal(_internal.wantsReasoning({ reasoning_effort: "none" }), false)
 })
 
+test("宿主网关（input.magpie）默认补 usage 帧", async () => {
+  mockFetch(() => sseResponse(SSE_BASIC))
+  const hook = loaderHook({ magpie: { option: {} } }, { minIntervalMs: 0 })
+  const descriptor = await hook(async () => COOKIE_CREDS)
+  const res = await descriptor.fetch(DECOY_URL, { method: "POST", body: JSON.stringify(BASIC_ARGS) })
+  assert.match(await res.text(), /"usage":/)
+})
+

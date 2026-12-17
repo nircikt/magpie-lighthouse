@@ -46,6 +46,13 @@ test("unwrapAnswer：不是信封就原样返回（模型自己写的花括号�
   assert.equal(stripAnswerEnvelope('配置示例：\n{"action":"restart"}'), '配置示例：\n{"action":"restart"}')
 })
 
+test("尾部 ask/review 信封：保留正文并接上问题，不把 JSON 透给用户", () => {
+  const out = stripAnswerEnvelope('答案在这\n{"action":"ask","question":"要继续吗？"}')
+  assert.match(out, /答案在这/)
+  assert.match(out, /要继续吗/)
+  assert.doesNotMatch(out, /\{"action"/)
+})
+
 test("stripTrailingEnvelope：正文 + 尾部信封 → 只留正文", () => {
   assert.equal(stripTrailingEnvelope(`ORCA 42${ENV_OBJ("ORCA 42")}`), "ORCA 42")
   assert.equal(stripTrailingEnvelope(`答案在这\n\`\`\`json\n${ENV_OBJ("x")}\n\`\`\``), "答案在这")

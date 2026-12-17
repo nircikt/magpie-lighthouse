@@ -87,8 +87,9 @@ export async function directFetch(input, init) {
 //   是两套运行时（Node / Bun）都成立的直连保证。
 
 /** 本插件专属的直连 agent：keepAlive 复用连接，maxSockets 与 maxConcurrency(8) 对齐 */
-const DIRECT_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
-const DIRECT_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
+// maxConcurrency 是 1：池子开到 8 只会留下空闲 socket，2 足够覆盖探测/重试
+const DIRECT_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 2 })
+const DIRECT_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 2 })
 
 /** 传输通道开关：默认 "https"（node:https 直连）；显式设 "fetch" 回退 directFetch */
 export function directTransport() {

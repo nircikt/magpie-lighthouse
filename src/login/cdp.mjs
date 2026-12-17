@@ -27,8 +27,8 @@
 //
 // 本文件不读凭据内容、不写日志。
 
-import { spawn } from "node:child_process"
-import { existsSync, mkdirSync } from "node:fs"
+import { execFileSync, spawn } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync } from "node:fs"
 import net from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -137,10 +137,29 @@ export function findBrowser({ want = "" } = {}) {
  * @param {{ base?: string }} [opts] base: 覆盖根目录（测试/便携版用）
  * @returns {string}
  */
+const securedProfileDirs = new Set()
+
 export function profileDir({ base } = {}) {
   const root = base ?? process.env.LOCALAPPDATA ?? process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share")
   const dir = join(root, "lighthouse-magpie", "browser-profile")
   mkdirSync(dir, { recursive: true })
+  if (securedProfileDirs.has(dir)) return dir
+  // profile 里有 HttpOnly cookie：目录只给当前用户
+  if (process.platform === "win32") {
+    try {
+      const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : process.env.USERNAME
+      execFileSync("icacls", [dir, "/inheritance:r", "/grant:r", `${user}:(OI)(CI)F`], { stdio: "ignore" })
+    } catch {
+      /* 没有 icacls 或权限不足：至少还在用户目录下 */
+    }
+  } else {
+    try {
+      chmodSync(dir, 0o700)
+    } catch {
+      /* 文件系统不支持 */
+    }
+  }
+  securedProfileDirs.add(dir)
   return dir
 }
 

@@ -353,6 +353,8 @@ export async function startWechatLogin({
     res = await fetchImpl(`${origin}/oauth/wechat/config`, {
       headers: { accept: "application/json", "user-agent": UA },
       signal: timeoutSignal(signal, timeoutMs),
+      // 配置是只读的，但每次重试都会生成新 state；给一次即可
+      retry: 1,
     })
   } catch (err) {
     throw new LoginError("NETWORK", `读取微信登录配置失败：${err?.message ?? err}`)

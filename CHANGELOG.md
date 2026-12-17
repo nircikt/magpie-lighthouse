@@ -1,3 +1,18 @@
+## 0.2.11 — 2026-12-18
+
+**第五轮：取消残角、权限、usage 默认与诊断工具**
+
+- 粘贴凭据/导入路径的 `callback` 透传 signal；`consoleScan` 已有 signal，两条登录路径都能真正取消。
+- 浏览器 profile 目录 `0700`（Windows best-effort `icacls` 只授权当前用户）；debug 日志首次创建 `0600`。
+- `startWechatLogin` 重试 3 → 1（每次重试都会生成新 state，白等）。
+- 尾部 `ask/review` 信封：保留正文并把 `question/message` 接在后面，不再把 JSON 透给用户。
+- `LIGHTHOUSE_USAGE=auto|always|request`；`auto` 对宿主网关（`input.magpie`）默认补 usage 帧。
+- 直连 agent `maxSockets` 8 → 2（`maxConcurrency` 是 1）。
+- `verify-release` 自动探测装机目录、支持 `--plugin-dir`，新增 `npm pack --dry-run` 内容门。
+- `scripts/probe.mjs` 增加 `/quota/getQuota` 探针（旧的 DescribeUserBillingStatus 保留为历史）。
+- `check.mjs` 增加运行时断言（429/Retry-After、`limitTotal=0`），不再只做静态扫描。
+- CI 增加非阻塞的 Bun 实验 job（宿主是 Bun，node:test 兼容度仍需观察）。
+
 ## 0.2.10 — 2026-12-18
 
 **第四轮优化：非流式 429、认证一次性请求、会话落盘与传输细节**

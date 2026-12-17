@@ -118,7 +118,8 @@ function debugLog(line) {
   if (!f) return
   // JSONL：排障时可直接按 ts/msg 过滤；异步写，不阻塞请求。
   const entry = `${JSON.stringify({ ts: new Date().toISOString(), msg: redactUrl(String(line)).slice(0, 2000) })}\n`
-  appendFile(f, entry, () => {
+  // mode 只在文件首次创建时生效：日志里有请求形状，不该给同机其他用户读
+  appendFile(f, entry, { mode: 0o600 }, () => {
     /* 调试日志失败不影响业务 */
   })
 }
@@ -412,7 +413,11 @@ async function handleChat(args, creds, state) {
     try {
       sse = translateSse(upstreamResponse, {
         model: prepared.model,
-        includeUsage: prepared.includeUsage,
+        // auto：宿主网关（input.magpie 存在）默认补 usage；直连插件仍按客户端请求
+        includeUsage:
+          prepared.includeUsage ||
+          state.usageMode === "always" ||
+          (state.usageMode === "auto" && state.fromHost),
         promptTokens: estimateTokens((Array.isArray(prepared.body.messages) ? prepared.body.messages : []).map((m) => textOf(m?.content)).join("\n")),
         includeReasoning: wantsReasoning(prepared.body),
         onError: (err) => {
@@ -504,6 +509,9 @@ export function loaderHook(input = {}, options = {}) {
   const useMemoryPacer = minIntervalMs <= 0 || String(process.env.LIGHTHOUSE_PACER ?? "").toLowerCase() === "memory"
   const state = {
     minIntervalMs,
+    usageMode: String(process.env.LIGHTHOUSE_USAGE ?? "auto").trim().toLowerCase(),
+    // 网关/宿主会传 input.magpie；直连（脚本/agent）没有
+    fromHost: Boolean(input?.magpie),
     // 宿主 plugins.json 里的 options.agent（可选）：模型前缀 > option > 环境变量 > 默认
     optionAgent: String(input?.magpie?.option?.agent ?? options?.agent ?? "").trim().toLowerCase(),
     pacer: useMemoryPacer

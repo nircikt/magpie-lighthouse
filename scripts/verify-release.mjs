@@ -7,11 +7,13 @@
 
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const args = new Set(process.argv.slice(2))
+const argv = process.argv.slice(2)
 const has = (flag) => args.has(flag)
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
 const version = String(pkg.version)
@@ -77,13 +79,38 @@ if (has("--remote") || has("--live")) {
 }
 
 // 5. 装机副本版本（如果本机装了）
-const installDir = process.env.MAGPIE_PLUGIN_DIR ?? ""
+const dirFlag = argv.indexOf("--plugin-dir")
+const installDir =
+  [
+    process.env.MAGPIE_PLUGIN_DIR,
+    dirFlag >= 0 ? argv[dirFlag + 1] : "",
+    join(ROOT, "node_modules", "magpie-lighthouse"),
+    join(process.env.LOCALAPPDATA ?? "", "magpie", "plugins", "node_modules", "magpie-lighthouse"),
+    join(homedir(), ".magpie", "plugins", "node_modules", "magpie-lighthouse"),
+  ].find((candidate) => candidate && existsSync(join(candidate, "package.json"))) ?? ""
 const installedPkgPath = join(installDir, "package.json")
 if (installDir && existsSync(installedPkgPath)) {
   const installed = JSON.parse(readFileSync(installedPkgPath, "utf8"))
   ok(installed.version === version, "装机副本版本与发布版本一致", `${installed.version} != ${version}（${installDir}）`)
 } else {
-  skip("装机副本版本", "未找到安装目录（可用 MAGPIE_PLUGIN_DIR 指定）")
+  skip("装机副本版本", "未找到安装目录（可用 --plugin-dir 或 MAGPIE_PLUGIN_DIR 指定）")
+}
+
+// 5b. npm 打包内容（有 npm 才查）
+{
+  const pack = run("npm", ["pack", "--dry-run", "--json"])
+  if (pack.ok) {
+    try {
+      const entries = JSON.parse(pack.out)
+      const names = (entries?.[0]?.files ?? []).map((file) => file.path)
+      ok(names.some((name) => name.startsWith("tests/")), "npm pack 包含 tests/", names.slice(0, 8).join(", "))
+      ok(names.includes("scripts/verify-release.mjs"), "npm pack 包含 verify-release", "发布门脚本必须随包分发")
+    } catch (err) {
+      ok(false, "npm pack --json 可解析", String(err?.message ?? err))
+    }
+  } else {
+    skip("npm pack 内容", "npm 不可用")
+  }
 }
 
 // 6. provider 处于 on

@@ -45,6 +45,7 @@ const CHAT_URL =
   ctx?.CHAT_URL ??
   "https://lightai.cloud.tencent.com/assistant/chat?name=lighthouse&mode=0&csrfCode=&sseresume=true"
 const CAPI_URL = ctx?.CAPI_URL ?? "https://api.orcaterm.cloud.tencent.com/cgi/api"
+const QUOTA_URL = "https://lightai.cloud.tencent.com/quota/getQuota"
 const OAUTH_ORIGIN = String(ctx?.OAUTH_BASE ?? "https://orcaterm.ai").replace(/\/+$/, "")
 const OAUTH_API = `${OAUTH_ORIGIN}/cgi/api`
 const DEFAULT_MODEL = ctx?.DEFAULT_MODEL ?? "TokenHub/deepseek-v4-flash"
@@ -325,6 +326,45 @@ if (!billing.ok) {
   } catch {
     say("  （返回不是 JSON，上面的原文为准）")
     results.steps.billing = { ok: true, status: billing.status, parseable: false }
+  }
+}
+
+// ④ 新额度接口（0.2.4 起 usage 钩子用的就是它）
+say()
+say("── 4. /quota/getQuota（Lighthouse 真实额度接口） ──")
+const quotaHeaders = {
+  accept: "application/json",
+  "content-type": "application/json",
+  "x-product": "orcaterm",
+  ...(bearer ? { authorization: `Bearer ${bearer}` } : { cookie: consoleCookieHeader }),
+}
+const quota = await call(QUOTA_URL, {
+  method: "POST",
+  headers: quotaHeaders,
+  body: JSON.stringify({ agentId: ["lighthouse"] }),
+})
+if (!quota.ok) {
+  say(`  ✗ 网络错误：${quota.error}`)
+  results.steps.quota = { ok: false, error: quota.error }
+} else {
+  say(`  HTTP ${quota.status}  content-type=${quota.contentType || "（空）"}`)
+  say(indent(quota.text.slice(0, 1200) || "（空响应）"))
+  try {
+    const j = JSON.parse(quota.text)
+    const entry = (Array.isArray(j?.data) ? j.data : j?.data ? [j.data] : []).find((d) =>
+      Array.isArray(d?.agentIds) ? d.agentIds.includes("lighthouse") : false,
+    )
+    if (entry) {
+      say(
+        `  → limit=${entry.limitTotal} used=${(Number(entry.usedInput) || 0) + (Number(entry.usedOutput) || 0)} ` +
+          `cycle=${entry.cycleStartTime ?? "?"} ~ ${entry.cycleEndTime ?? "?"}`,
+      )
+    } else {
+      say(`  → code=${j?.code ?? "?"} message=${j?.message ?? "（无）"}`)
+    }
+    results.steps.quota = { ok: true, status: quota.status, hasEntry: Boolean(entry) }
+  } catch {
+    results.steps.quota = { ok: true, status: quota.status, parseable: false }
   }
 }
 
