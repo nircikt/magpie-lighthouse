@@ -15,13 +15,26 @@ import {
   chatUrlFor,
   newConversationId,
   CHAT_URL,
-} from "../context.mjs"
-import { prepareChat, credentialOf, loaderHook } from "../hooks/loader.mjs"
-import { __setHttpFetchForTest } from "../net.mjs"
+} from "../src/context.mjs"
+import { prepareChat, credentialOf, loaderHook } from "../src/hooks/loader.mjs"
+import { __setHttpFetchForTest } from "../src/net.mjs"
 
 test("AGENTS：4 个实测命中的名字，lighthouse 是默认", () => {
   assert.deepEqual([...AGENTS], ["lighthouse", "orcaterm", "cvm", "ssl"])
   assert.equal(DEFAULT_AGENT, "lighthouse")
+})
+
+test("agentFor：模型前缀 > option > 环境变量 > 默认", () => {
+  assert.equal(agentFor("cvm/glm-5.3", "ssl"), "cvm")
+  assert.equal(agentFor("glm-5.3", "ssl"), "ssl")
+  assert.equal(agentFor("glm-5.3", ""), "lighthouse")
+  process.env.LIGHTHOUSE_AGENT = "orcaterm"
+  try {
+    assert.equal(agentFor("glm-5.3", ""), "orcaterm")
+    assert.equal(agentFor("glm-5.3", "ssl"), "ssl")
+  } finally {
+    delete process.env.LIGHTHOUSE_AGENT
+  }
 })
 
 test("splitAgentModel：agent 前缀 / 具名空间 / magpie 路由前缀 三种形态", () => {

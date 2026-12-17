@@ -207,6 +207,9 @@ function success(original, patch) {
   delete merged.signIn
   if (merged.metadata && typeof merged.metadata === "object") {
     delete merged.metadata.lastRefreshError
+    // 成功续期说明 OAuth 链路已恢复：清掉之前的 cookie 降级标记/说明
+    delete merged.metadata.fallback
+    delete merged.metadata.note
   }
   return merged
 }

@@ -1,3 +1,18 @@
+## 0.2.10 — 2026-12-18
+
+**第四轮优化：非流式 429、认证一次性请求、会话落盘与传输细节**
+
+- 非流式 429 现在也会 `penalize` 账号，和流式/HTTP 429 一致。
+- `refreshOAuthToken` / `exchangeWechatCode` 显式 `retry:0`：一次性 refreshToken/微信 code 不再自动重放。
+- 取消（AbortError）不再触发“换 JWT 失败 → 降级 cookie”，直接向上抛。
+- 会话 cid 落盘 `<STATE_DIR>/sessions.json`（24h、512 条、0600），冷启动复用；`LIGHTHOUSE_SESSION_PERSIST=0` 关闭。
+- 聊天请求与直连都显式 `accept-encoding: identity`，避免 gzip 破坏 SSE 嗅探。
+- 新增 `LIGHTHOUSE_CHAT_URL` 覆盖与真实 node:http fake-host 端到端测试。
+- `LIGHTHOUSE_REASONING=request|always|off` 明确 reasoning 透出策略。
+- pacer 锁过期 30s、重试 5s；refresh 成功清掉 `fallback`/`note` 降级标记；net/pacer/session 状态文件 `0600`。
+- `agentFor` 支持 `input.magpie.option.agent`（模型前缀 > option > 环境变量 > 默认）。
+- `src/tests/agent.test.mjs` 移到顶层 `tests/`，不再随 `src/` 打包。
+
 ## 0.2.9 — 2026-12-18
 
 **第三轮优化：取消语义、惩罚顺序、资源与安全细节**

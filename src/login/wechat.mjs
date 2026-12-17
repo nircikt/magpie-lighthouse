@@ -234,6 +234,7 @@ export async function issueAccessToken({
     signal: timeoutSignal(signal, timeoutMs),
     })
   } catch (err) {
+    if (err?.name === "AbortError" || signal?.aborted) throw err
     throw new LoginError(
       "NETWORK",
       `换 token 的请求发不出去（${redactUrl(issueUrl(base))}）：${err?.message ?? err}`,
@@ -297,9 +298,12 @@ export async function refreshOAuthToken(
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
       body: JSON.stringify({ action: REFRESH_ACTION, data }),
-    signal: timeoutSignal(signal, timeoutMs),
+      signal: timeoutSignal(signal, timeoutMs),
+      // 一次性 refreshToken：响应丢失后重试会消费掉旧 token，必须只发一次
+      retry: 0,
     })
   } catch (err) {
+    if (err?.name === "AbortError" || signal?.aborted) throw err
     throw new LoginError("NETWORK", `续期请求发不出去：${err?.message ?? err}`)
   }
 
@@ -410,9 +414,12 @@ export async function exchangeWechatCode({
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
       body: JSON.stringify({ code: c, state: String(state ?? ""), client: "desktop" }),
-    signal: timeoutSignal(signal, timeoutMs),
+      signal: timeoutSignal(signal, timeoutMs),
+      // 微信 code 一次性：重试只会拿到“code 已使用”
+      retry: 0,
     })
   } catch (err) {
+    if (err?.name === "AbortError" || signal?.aborted) throw err
     throw new LoginError("NETWORK", `换取登录态失败：${err?.message ?? err}`)
   }
   const text = await readText(res)

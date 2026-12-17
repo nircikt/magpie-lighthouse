@@ -142,6 +142,9 @@ function transcriptChars(messages) {
 
 /** 请求是否显式要思考内容：默认不透出 reasoning（普通对话不该看到内部推理）。 */
 function wantsReasoning(body) {
+  const mode = String(process.env.LIGHTHOUSE_REASONING ?? "request").trim().toLowerCase()
+  if (mode === "off") return false
+  if (mode === "always") return true
   const effort = body?.reasoning_effort ?? body?.reasoningEffort
   if (typeof effort === "string" && effort.trim().toLowerCase() === "none") return false
   return (
@@ -231,7 +234,7 @@ async function handleChat(args, creds, state) {
 
   // agent 维度必须从**原始** model 解析：prepareChat 会把 cvm/kimi-k3 归一成
   // TokenHub/kimi-k3（前缀被剥掉），之后再解析就永远只剩默认 agent 了。
-  const agent = agentFor(body.model)
+  const agent = agentFor(body.model, state.optionAgent)
   const prepared = prepareChat(body)
   state.agent = agent
   const session = sessionFor(state.sessions, cred.lane ?? cred.key, body.sessionID ?? body.session_id, agent)
@@ -239,6 +242,8 @@ async function handleChat(args, creds, state) {
 
   const headers = {
     accept: "text/event-stream",
+    // 不要压缩：SSE 嗅探/解析看的是明文字符，gzip 会直接判成非 SSE
+    "accept-encoding": "identity",
     "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
     "content-type": "application/json",
     origin: UPSTREAM_ORIGIN,
@@ -278,7 +283,8 @@ async function handleChat(args, creds, state) {
   let res
   // cookie 链路必须带 skey 派生的 csrfCode（ref-orcaterm 的配方）；oauth 链路没有 skey，留空
   // URL 的 name= 段按本次请求的 agent 生成（LIGHTHOUSE_AGENT 或模型前缀，见 context.chatUrlFor）
-  const chatUrl = chatUrlFor(state.agent).replace(
+  const chatUrlBase = String(process.env.LIGHTHOUSE_CHAT_URL ?? "").trim() || chatUrlFor(state.agent)
+  const chatUrl = chatUrlBase.replace(
     /csrfCode=[^&]*/,
     `csrfCode=${cred.kind === "cookie" ? csrfCode(cred.skey) : ""}`,
   )
@@ -442,6 +448,8 @@ async function handleChat(args, creds, state) {
     const status = Number(err?.statusCode)
     if (Number.isFinite(status) && status !== 502 && status >= 400 && status <= 599) {
       const signIn = err?.signIn === "expired" ? "expired" : undefined
+      // 非流式 429 也必须冷却账号，否则下一条请求会立刻再撞
+      if (status === 429) await penalize(state, cred)
       return errorResponse(status, redactUrl(String(err?.message ?? err)), {
         code: status === 429 ? "rate_limited" : signIn ? "sign_in_expired" : "upstream_error",
         type: typeof err?.type === "string" ? err.type : undefined,
@@ -496,6 +504,8 @@ export function loaderHook(input = {}, options = {}) {
   const useMemoryPacer = minIntervalMs <= 0 || String(process.env.LIGHTHOUSE_PACER ?? "").toLowerCase() === "memory"
   const state = {
     minIntervalMs,
+    // 宿主 plugins.json 里的 options.agent（可选）：模型前缀 > option > 环境变量 > 默认
+    optionAgent: String(input?.magpie?.option?.agent ?? options?.agent ?? "").trim().toLowerCase(),
     pacer: useMemoryPacer
       ? (globalThis[Symbol.for(`magpie.lighthouse.pacer:${minIntervalMs}`)] ??= createPacer({
           minIntervalMs,
@@ -573,4 +583,4 @@ export function loaderHook(input = {}, options = {}) {
 }
 
 // 供测试引用（不是钩子）
-export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }
+export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP, wantsReasoning }

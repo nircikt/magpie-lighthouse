@@ -97,9 +97,11 @@ export function splitAgentModel(raw) {
  * 优先级：**模型前缀**（`cvm/kimi-k3`）> `LIGHTHOUSE_AGENT`（全局覆盖）> DEFAULT_AGENT。
  * 前缀是请求级的明确表达，比环境变量更具体 —— 具体的赢过全局的，和 CSS/配置的通用规则一致。
  */
-export function agentFor(preSplit) {
+export function agentFor(preSplit, optionAgent = "") {
   const { agent } = splitAgentModel(preSplit)
   if (agent) return agent
+  const fromOption = String(optionAgent ?? "").trim().toLowerCase()
+  if (fromOption && AGENTS.includes(fromOption)) return fromOption
   const envAgent = String(process.env.LIGHTHOUSE_AGENT ?? "").trim().toLowerCase()
   if (envAgent && AGENTS.includes(envAgent)) return envAgent
   return DEFAULT_AGENT

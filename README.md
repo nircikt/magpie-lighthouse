@@ -1,11 +1,11 @@
 # magpie-lighthouse
 
-> `0.2.9` · provider id：`lighthouse`
+> `0.2.10` · provider id：`lighthouse`
 
 腾讯云 Lighthouse AI 的非官方 magpie / OpenCode 插件，支持扫码登录、自动续期和 9 个模型。与腾讯云官方无关。
 
 ```powershell
-magpie plugin add github:nircikt/magpie-lighthouse#0.2.9
+magpie plugin add github:nircikt/magpie-lighthouse#0.2.10
 magpie plugin login lighthouse
 magpie provider on lighthouse
 magpie provider test lighthouse
@@ -55,6 +55,7 @@ Hy3、Hy4-preview 的官方配置已停用（权重 0），没有有效公开倍
 - **空闲超时**：首字节 25s；流中 90s 无数据判超时（504），不会无限挂。
 - **action 事件**：首帧之后才出现的 `ask/review` 用 SSE `event: action` 补发，客户端可忽略。
 - **会话 cid**：按「账号 + agent + 客户端 sessionID」复用；换 sessionID 才换 cid，历史仍走 transcript。
+- **跨冷启动会话**：cid 落盘到 `<STATE_DIR>/sessions.json`（24h、512 条），冷启动仍复用；`LIGHTHOUSE_SESSION_PERSIST=0` 可关闭。
 - **已验证宿主**：magpie `0.1.6649`（2026-12-18 实测 chat/quota/plugin add）。
 
 ## 使用说明

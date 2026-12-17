@@ -23,7 +23,7 @@
 //   directGet(url, opts) 供 /models 探测、gatewayStatus 等非补全请求使用；
 //   响应头到达后的 abort 不再提前摘监听，改为让响应流以 abort 错误收尾。
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -189,8 +189,8 @@ export function directRequest(method, url, { headers, body, signal, timeoutMs, c
     const transport = secure ? https : http
 
     const outgoing = flattenHeaders(headers)
-    // node 不自动解压 —— 干脆不要压缩体，上游回 identity（见上方说明）
-    delete outgoing["accept-encoding"]
+    // node 不自动解压 —— 明确要 identity，别让上游回 gzip
+    outgoing["accept-encoding"] = "identity"
     delete outgoing["Accept-Encoding"]
     // content-length 交给 node 按真实 body 重算
     delete outgoing["content-length"]
@@ -533,6 +533,13 @@ function writeState(s) {
   try {
     mkdirSync(STATE_DIR, { recursive: true })
     writeFileSync(STATE_FILE, JSON.stringify(s), "utf8")
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(STATE_FILE, 0o600)
+      } catch {
+        /* 文件系统不支持 */
+      }
+    }
   } catch {
     /* 状态写不进去也不影响请求 */
   }

@@ -18,7 +18,7 @@
 // 可注入 `now` 与 `sleep`：测试用假时钟 + 记录型 sleep，完全不联网、不真睡。
 
 import { MIN_REQUEST_INTERVAL_MS } from "./context.mjs"
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -190,7 +190,7 @@ export function createFilePacer({
   const clock = typeof now === "function" ? now : Date.now
   const file = join(dir, "pacer.json")
   const lock = join(dir, "pacer.lock")
-  const STALE_LOCK_MS = 5_000
+  const STALE_LOCK_MS = 30_000
   const LANE_TTL_MS = 60 * 60 * 1000
 
   const ensureDir = () => {
@@ -216,6 +216,13 @@ export function createFilePacer({
     try {
       const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
       writeFileSync(tmp, JSON.stringify(state))
+      if (process.platform !== "win32") {
+        try {
+          chmodSync(tmp, 0o600)
+        } catch {
+          /* 文件系统不支持 */
+        }
+      }
       renameSync(tmp, file)
     } catch {
       /* 写失败就让下一次重新算，不拦请求 */
@@ -250,7 +257,7 @@ export function createFilePacer({
   }
 
   const withLock = async (fn) => {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 200; i++) {
       if (tryLock()) {
         try {
           return fn()

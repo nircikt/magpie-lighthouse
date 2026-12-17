@@ -648,6 +648,8 @@ async function oauthFromSession(sessionValue, options, fallbackConsole, signal) 
       nickname: issued.claims?.nickname ?? "",
     })
   } catch (err) {
+    // 用户取消不是“换 JWT 失败”：不能借机降级成 cookie 并返回 success
+    if (err?.name === "AbortError" || err?.code === "ABORTED" || signal?.aborted) throw err
     if (fallbackConsole) {
       return cookieCreds(fallbackConsole, {
         note: `换 JWT 失败（${err?.code ?? "ERROR"}），已降级为控制台 cookie 登录。`,

@@ -20,6 +20,7 @@ import {
   parseCookiePair,
   prepareChat,
 } from "../src/hooks/loader.mjs"
+import { _internal } from "../src/hooks/loader.mjs"
 import { CHAT_URL } from "../src/context.mjs"
 import { csrfCode } from "../src/login/cookie.mjs"
 import { __setHttpFetchForTest } from "../src/net.mjs"
@@ -501,5 +502,16 @@ test("loader：聊天 POST 遇到网络错误只发一次（绝不自动重放�
   const res = await makeLoader()(BASIC_ARGS)
   assert.equal(res.status, 502)
   assert.equal(calls, 1)
+})
+
+test("LIGHTHOUSE_REASONING：off 永不透出，always 全透出，默认按请求", () => {
+  const body = { reasoning_effort: "high" }
+  process.env.LIGHTHOUSE_REASONING = "off"
+  assert.equal(_internal.wantsReasoning(body), false)
+  process.env.LIGHTHOUSE_REASONING = "always"
+  assert.equal(_internal.wantsReasoning({}), true)
+  delete process.env.LIGHTHOUSE_REASONING
+  assert.equal(_internal.wantsReasoning(body), true)
+  assert.equal(_internal.wantsReasoning({ reasoning_effort: "none" }), false)
 })
 
