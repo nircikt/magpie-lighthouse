@@ -1,5 +1,5 @@
 import { httpFetch } from "../net.mjs"
-import { authHeaders, credentialOf } from "./loader.mjs"
+import { authHeaders, credentialOf } from "./creds.mjs"
 
 export const QUOTA_URL = "https://lightai.cloud.tencent.com/quota/getQuota"
 

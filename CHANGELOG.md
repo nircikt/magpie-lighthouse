@@ -1,3 +1,16 @@
+## 0.2.8 — 2026-12-18
+
+**结构拆分（行为不变）**
+
+- `loader.mjs` 从 1045 行拆到 579 行，只保留编排（请求准备、传输、会话、主流程）：
+  - `src/hooks/creds.mjs`：cookie/JWT/oauth 分类与鉴权头
+  - `src/hooks/response.mjs`：错误分流、头部判型、peek/replay、响应体读取
+  - `src/hooks/session.mjs`：conversationId 的 LRU（上限 64 → 512）
+- 旧 import 路径保持兼容：`loader.mjs` 继续 re-export `credentialOf` / `authHeaders` /
+  `parseCookiePair` / `failureResponse` / `headKind` / `actionOf` / `parseInitBody`。
+- `usage.mjs` 改从 `creds.mjs` 取分类器，不再绕 loader。
+- 无行为变更；267 项测试、96 项 check 全过。
+
 ## 0.2.7 — 2026-12-18
 
 **第二轮优化：跨进程闸门、流中看门狗、认证取消、契约收口**
