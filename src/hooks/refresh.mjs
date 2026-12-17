@@ -267,7 +267,7 @@ export async function refreshAccount(creds, options = {}) {
         timeoutMs: options.timeoutMs,
         refreshToken,
       })
-      return success(original, {
+      const out = success(original, {
         access: renewed.accessToken,
         // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
         ...(renewed.refreshToken ? { refresh: renewed.refreshToken } : {}),
@@ -279,6 +279,16 @@ export async function refreshAccount(creds, options = {}) {
           ...(renewed.refreshToken ? { refreshToken: renewed.refreshToken } : {}),
         },
       })
+      if (renewed.rotationRejected) {
+        out.metadata = {
+          ...(out.metadata ?? {}),
+          lastRefreshError: {
+            code: "REFRESH_TOKEN_ROTATION_REJECTED",
+            message: "上游返回的新 refreshToken 与 accessToken 不配套，已保留旧值",
+          },
+        }
+      }
+      return out
     }
 
     if (session) {

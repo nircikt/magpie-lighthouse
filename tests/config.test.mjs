@@ -41,8 +41,8 @@ test("mergeModels：用户字段优先，缺的字段用默认值补（不是整
   const merged = mergeModels(DEFAULTS, { Alpha: { limit: { context: 4096 } } })
 
   assert.deepEqual(merged.Alpha.limit, { context: 4096, output: 8096 })
-  assert.equal(merged.Alpha.id, "Alpha")
-  assert.equal(merged.Alpha.apiId, "wire-alpha")
+  assert.equal(merged.Alpha.id, "wire-alpha", "id 就是上游 wire id")
+  assert.equal(merged.Alpha.apiId, undefined, "apiId 已废弃，迁移后不再写")
   assert.equal(merged.Alpha.tool_call, false)
 })
 
@@ -50,7 +50,8 @@ test("mergeModels：默认表里有、用户配置里没有的模型自动追加
   const merged = mergeModels(DEFAULTS, { Alpha: {} })
 
   assert.deepEqual(Object.keys(merged).sort(), ["Alpha", "Beta"])
-  assert.equal(merged.Beta.apiId, "wire-beta")
+  assert.equal(merged.Beta.id, "wire-beta")
+  assert.equal(merged.Beta.apiId, undefined)
 })
 
 test("mergeModels：三元表达式之外，用户的 name 只要是真名就保留", () => {
@@ -91,7 +92,8 @@ test("mergeModels：denylist 之外的未知条目原样保留，id/name 不改�
 
   assert.deepEqual(merged["my-custom"].limit, { context: 1000 })
   assert.equal(merged["my-custom"].name, "Custom")
-  assert.equal(merged["my-custom"].apiId, "my-custom-wire")
+  assert.equal(merged["my-custom"].id, "my-custom-wire")
+  assert.equal(merged["my-custom"].apiId, undefined)
   assert.equal(merged["my-custom"].tool_call, undefined) // 不凭空补字段
 })
 
@@ -112,7 +114,8 @@ test("mergeModels：真实表 —— 用 wire id / 别名当键都归一成展�
   assert.equal(Object.keys(merged).length, 9)
   assert.equal(merged["GLM-5.3"].limit.context, 1234)
   assert.equal(merged["GLM-5.3"].limit.output, 42)
-  assert.equal(merged["GLM-5.3"].apiId, "TokenHub/glm-5.3")
+  assert.equal(merged["GLM-5.3"].id, "TokenHub/glm-5.3")
+  assert.equal(merged["GLM-5.3"].apiId, undefined)
   assert.equal(merged["TokenHub/glm-5.3"], undefined)
 })
 
@@ -135,7 +138,8 @@ test("configHook：空 cfg 也能声明出 9 个模型（未登录时就看这�
   assert.equal(provider.npm, undefined)
   assert.equal(Object.keys(provider.models).length, 9)
   assert.ok(provider.models["GLM-5.3"])
-  assert.equal(provider.models["GLM-5.3"].apiId, "TokenHub/glm-5.3")
+  assert.equal(provider.models["GLM-5.3"].id, "TokenHub/glm-5.3")
+  assert.equal(provider.models["GLM-5.3"].apiId, undefined)
 })
 
 test("configHook：已有配置只补缺，用户改过的名字与 limit 不被覆盖", async () => {

@@ -182,9 +182,9 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
   for (const [id, name, thinking, context] of EXPECTED) {
     const m = models[name]
     assert.ok(m, `${name} 必须存在（config.models 为空 = 未登录时列表里 0 个模型）`)
-    assert.equal(m.id, name)
     assert.equal(m.name, name)
-    assert.equal(m.apiId, id, "apiId 才是发给上游的 wire id")
+    assert.equal(m.id, id, "config 的 id 必须是发给上游的 wire id（apiId 已废弃）")
+    assert.equal(m.apiId, undefined)
     assert.equal(m.reasoning, thinking)
     assert.equal(m.tool_call, false, "config 形状用 tool_call（下划线）")
     // 收图能力按白名单：只有实测能读图的模型才 true（见 context.mjs 的 VISION_MODEL_IDS）
@@ -195,7 +195,7 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
       { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
       "modalities 的 input/output 是数组",
     )
-    assert.equal(m.limit.context, context)
+    assert.equal(m.limit.context, Math.min(context, 100_000), "声明值不能超过插件真实 trim 预算（200k 字符 ≈ 100k token）")
     assert.equal(m.limit.output, MAX_TOKENS_CAP, "output 声明上游硬上限，不要虚报")
     // 形状不能混：config 形状里没有 capabilities
     assert.equal(m.capabilities, undefined)
@@ -226,7 +226,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
       pdf: false,
     }, "五个模态键必须写全，漏一个等于「厂商未表态」")
     assert.deepEqual(m.capabilities.output, { text: true, image: false, audio: false, video: false, pdf: false })
-    assert.equal(m.limit.context, context)
+    assert.equal(m.limit.context, Math.min(context, 100_000))
     assert.equal(m.limit.output, MAX_TOKENS_CAP)
     // 形状不能混：provider 形状里没有 modalities / tool_call
     assert.equal(m.modalities, undefined)
@@ -240,7 +240,7 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
 test("两套 models 形状互不干扰（每次调用都是新对象）", () => {
   const a = staticModels()
   a["GLM-5.3"].limit.context = 1
-  assert.equal(staticModels()["GLM-5.3"].limit.context, 200000)
+  assert.equal(staticModels()["GLM-5.3"].limit.context, 100_000)
 
   const b = providerModels()
   b["Hy3"].capabilities.toolcall = true
@@ -259,14 +259,14 @@ test("package.json 的 magpie 元数据与源码一致", () => {
   assert.equal(modelSpecs().length, 9)
 })
 
-test("上下文声明：默认用每模型实测值，LIGHTHOUSE_CONTEXT_TOKENS 可统一覆盖", async () => {
+test("上下文声明：不超过 trim 预算，LIGHTHOUSE_CONTEXT_TOKENS 可统一覆盖", async () => {
   const { declaredContext } = await import("../src/context.mjs")
-  assert.equal(declaredContext({ context: 128000 }, 0), 128000, "不覆盖时用模型自己的值")
+  assert.equal(declaredContext({ context: 128000 }, 0), 100_000, "不覆盖时取 min(模型窗口, trim 预算)")
   assert.equal(declaredContext({ context: 128000 }, 200000), 200000, "覆盖优先")
   assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
   // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
   const stat = staticModels()
-  assert.equal(stat["Deepseek-V4-Pro"].limit.context, 128000)
-  assert.equal(stat["GLM-5.3"].limit.context, 200000)
-  assert.equal(stat["Kimi-K3"].limit.context, 256000)
+  assert.equal(stat["Deepseek-V4-Pro"].limit.context, 100_000)
+  assert.equal(stat["GLM-5.3"].limit.context, 100_000)
+  assert.equal(stat["Kimi-K3"].limit.context, 100_000)
 })

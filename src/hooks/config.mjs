@@ -129,8 +129,9 @@ function normalizeName(rawName, id) {
 /** 合并一个默认表内的模型：用户字段优先，缺的用默认值补；键 / id / name 一律用展示名 */
 function mergeModel(userModel, defaultModel, id) {
   const merged = { ...(defaultModel ?? {}), ...(userModel ?? {}) }
-  merged.id = id
-  merged.apiId = canonicalModelId(userModel?.apiId ?? defaultModel?.apiId ?? id)
+  // `id` 放 wire id；旧配置里的 `apiId` 迁移进来，之后不再写 apiId
+  merged.id = canonicalModelId(userModel?.apiId ?? userModel?.id ?? defaultModel?.apiId ?? defaultModel?.id ?? id)
+  delete merged.apiId
   // name 必须是展示名：缺省 / 旧 id / 别名都回落；用户自定义的真实名字保留
   merged.name = normalizeName(merged.name, id)
 
@@ -152,10 +153,9 @@ function mergeModel(userModel, defaultModel, id) {
  */
 function keepModel(userModel, id) {
   const kept = { ...(userModel ?? {}) }
-  kept.id = id
+  kept.id = canonicalModelId(userModel?.apiId ?? userModel?.id ?? id)
+  delete kept.apiId
   kept.name = normalizeName(kept.name, id)
-  // apiId 是上游真正认的 id：用户给了就照用，缺省时用条目自己的键
-  if (kept.apiId === undefined || kept.apiId === null || kept.apiId === "") kept.apiId = id
   return kept
 }
 

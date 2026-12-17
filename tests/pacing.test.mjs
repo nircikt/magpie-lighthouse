@@ -5,8 +5,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { createPacer } from "../src/pacing.mjs"
+import { createFilePacer, createPacer } from "../src/pacing.mjs"
 import { MIN_REQUEST_INTERVAL_MS } from "../src/context.mjs"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 /** 造一个假时钟；sleep 记录时长并把时间往前拨 */
 function fakeClock(start = 1_000_000) {
@@ -125,4 +128,20 @@ test("tokens() 是只读诊断，不会把桶扣掉", () => {
   const p = createPacer({ now: c.now, sleep: c.sleep, capacity: 5 })
   assert.equal(p.tokens("k"), 5)
   assert.equal(p.tokens("k"), 5, "连查两次结果不变")
+})
+
+test("文件节流：跨实例按账号共享间隔，penalize 跨实例生效", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lighthouse-pacer-"))
+  try {
+    const a = createFilePacer({ dir, minIntervalMs: 50, penaltyMs: 200 })
+    const b = createFilePacer({ dir, minIntervalMs: 50, penaltyMs: 200 })
+    const t0 = Date.now()
+    await a.wait("acct")
+    await b.wait("acct")
+    assert.ok(Date.now() - t0 >= 45, "第二个实例必须等满间隔")
+    await a.penalize("acct")
+    assert.ok((b.lane("acct")?.coolUntil ?? 0) > Date.now(), "penalty 必须落盘并被另一个实例看到")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

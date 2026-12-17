@@ -142,34 +142,6 @@ function parseEvent(raw) {
   return { ...out, data: out.data.join("\n") }
 }
 
-const SSE_FIELDS = ["data", "event", "id", "retry"]
-
-/**
- * 头部嗅探：`html` / `json` / `other`（纯文本）说明上游没发 SSE；
- * `sse` 说明认出了 SSE 字段名；`unknown` 说明还不够判断（字段名可能还没写完）。
- *
- * 为什么必须在这里判：上游 200 + HTML 登录页时，SSE 解析器会一行都认不出来、
- * 静默返回空回答 —— 客户端看到的是「模型不说话」，实际是登录过期了。
- */
-function sniffHead(text) {
-  const t = String(text ?? "").replace(/^\uFEFF/, "").replace(/^[\s]+/, "")
-  if (!t) return "unknown"
-  const first = t[0]
-  if (first === "<") return "html"
-  if (first === "{" || first === "[") return "json"
-  const lower = t.toLowerCase()
-  if (lower.startsWith(":")) return "sse" // SSE 注释/心跳行
-  for (const field of SSE_FIELDS) {
-    if (field.startsWith(lower)) return "unknown" // "da" 这种还没写完
-    if (lower.startsWith(field)) {
-      const rest = lower.slice(field.length).replace(/^\s+/, "")
-      if (rest.startsWith(":")) return "sse"
-      return rest ? "other" : "unknown"
-    }
-  }
-  return "other"
-}
-
 function tryJson(text) {
   try {
     const v = JSON.parse(text)
@@ -252,7 +224,7 @@ async function* chunksOf(source, control) {
  * @param {{ cancelled?: boolean }} [control] 客户端取消时会被置位，读到下一块就收手
  * @returns {Promise<{frames: number, cancelled: boolean}>}
  */
-async function readUpstream(upstreamBody, onFrame, control, onUsage) {
+async function readUpstream(upstreamBody, onFrame, control, onUsage, { idleMs = 90_000 } = {}) {
   const decoder = new TextDecoder()
   let buf = ""
   let head = ""
@@ -261,6 +233,22 @@ async function readUpstream(upstreamBody, onFrame, control, onUsage) {
   let done = false
   let aborted = false
   let scanFrom = 0
+  let lastAt = Date.now()
+  let idleTimer = null
+  if (Number(idleMs) > 0) {
+    idleTimer = setInterval(() => {
+      if (Date.now() - lastAt <= idleMs) return
+      // 上游在两次数据块之间装死：取消 reader 并把这次请求判成超时，
+      // 否则 read() 可能永远不返回。
+      if (control) control.stalled = true
+      try {
+        control?.cancelReader?.()
+      } catch {
+        /* 已经断了 */
+      }
+    }, Math.min(5_000, Math.max(500, Math.floor(idleMs / 4))))
+    idleTimer.unref?.()
+  }
 
   /**
    * 一个完整事件块 → 帧回调 / 结束标记 / 错误。
@@ -315,6 +303,7 @@ async function readUpstream(upstreamBody, onFrame, control, onUsage) {
       if (control?.cancelled) return { frames, cancelled: true, dirty, aborted: false, done: false }
       const text = typeof value === "string" ? value : decoder.decode(value, { stream: true })
       if (!text) continue
+      lastAt = Date.now()
 
       // 只做「开头就是 HTML」的快速失败；之后逐事件解析，不再一次性嗅探整条流
       if (head.length < HEAD_SNIFF_LIMIT) {
@@ -350,7 +339,12 @@ async function readUpstream(upstreamBody, onFrame, control, onUsage) {
     // 冲掉 TextDecoder 里剩余的多字节尾巴
     buf += decoder.decode()
   } finally {
+    if (idleTimer) clearInterval(idleTimer)
     /* chunksOf 自己负责释放 reader */
+  }
+
+  if (control?.stalled) {
+    throw emptyFailure(`上游超过 ${Math.round(idleMs / 1000)}s 没有发送任何数据（空闲超时）`)
   }
 
   if (!done && !aborted && buf.trim()) {
@@ -457,7 +451,7 @@ export function estimateTokens(text) {
  */
 export function translateSse(
   upstreamBody,
-  { model, includeUsage = false, onAction, promptTokens = 0, includeReasoning = false, onError } = {},
+  { model, includeUsage = false, onAction, promptTokens = 0, includeReasoning = false, onError, idleMs = 90_000 } = {},
 ) {
   const modelName = String(model ?? "").trim() || DEFAULT_MODEL
   const id = `chatcmpl-${randomUUID()}`
@@ -514,6 +508,7 @@ export function translateSse(
         // 否则整段信封被替换成 taskCompletion 后索引会错位（会丢第一个字）。
         let emitted = 0
         let sentVisible = ""
+        let lastAction = ""
         const MARK = /\{\s*"action"\s*:/i
         const PARTIAL = /\{\s*(?:"(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?\s*:?\s*$/i
         // 模型常把信封当代码块写：```json ⏎ {"action":…} ⏎ ```
@@ -548,6 +543,13 @@ export function translateSse(
         const done = await readUpstream(
           upstreamBody,
           (obj) => {
+            const inner = unwrapFrame(obj) ?? obj
+            const action = String(inner?.action ?? inner?.Action ?? "").toLowerCase()
+            if (action && action !== lastAction && /^(ask|review|done)$/.test(action)) {
+              lastAction = action
+              // 首帧之后才出现的意图：头已经发出去了，用自定义事件补一条，客户端可忽略
+              push(`event: action\ndata: ${JSON.stringify({ action })}\n\n`)
+            }
             const delta = parseDelta(obj, state)
             if (delta.reasoning && includeReasoning) push(frame({ reasoning_content: delta.reasoning }))
             if (delta.content) flushPrefix()
@@ -556,6 +558,7 @@ export function translateSse(
           (usage) => {
             upstreamUsage = usage
           },
+          { idleMs },
         )
         // 客户端已经走了：不要再补帧，也别把上游读下去
         if (control.cancelled || done.cancelled) {
@@ -614,11 +617,14 @@ export function translateSse(
         }
         // 首字节已经发出去了，HTTP 状态码改不了。旧实现走 controller.error，
         // 客户端只看到断流；这里改成标准 SSE 错误帧 + [DONE]，至少把 401/429 的语义送到。
-        const message = redactUrl(String(err?.message ?? err ?? "")).slice(0, 500) || "上游流在首字节后中断"
-        const status = Number(err?.statusCode) || 502
+        const stalled = Boolean(control?.stalled)
+        const message = stalled
+          ? `上游超过 ${Math.round(Number(idleMs) / 1000)}s 没有发送任何数据（空闲超时）`
+          : redactUrl(String(err?.message ?? err ?? "")).slice(0, 500) || "上游流在首字节后中断"
+        const status = stalled ? 504 : Number(err?.statusCode) || 502
         const type = String(err?.type ?? (status === 429 ? "rate_limit_error" : status === 401 ? "authentication_error" : "upstream_error"))
         const code = err?.code ?? (status === 429 ? "rate_limited" : status === 401 ? "sign_in_expired" : "upstream_error")
-        push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: modelName, choices: [], error: { message, type, code, status, ...(err?.signIn ? { signIn: err.signIn } : {}) } })}\n\n`)
+        push(`event: error\ndata: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: modelName, choices: [], error: { message, type, code, status, ...(err?.signIn ? { signIn: err.signIn } : {}) } })}\n\n`)
         push(DONE_FRAME)
         closed = true
         try {

@@ -178,7 +178,7 @@ async function wechatScanCdp(started, options, signal) {
         if (found) break
         // 兜底：有些路径直接把 ot_session 落 cookie，不给看 URL
         const sessionValue = pickSessionValue(await session.cookies().catch(() => []))
-        if (sessionValue) return await oauthFromSession(sessionValue, options, null)
+        if (sessionValue) return await oauthFromSession(sessionValue, options, null, signal)
         if (!(await session.alive())) {
           throw new LoginError("BROWSER_CLOSED", "浏览器窗口被关掉了，登录没完成。请重新点一次登录。")
         }
@@ -195,7 +195,13 @@ async function wechatScanCdp(started, options, signal) {
           "请确认：① 扫的是弹出窗口里那张码；② 扫完在手机上点了确认；③ 窗口没被关掉。",
       )
     }
-    const r = await exchangeWechatCode({ code: found.code, state: found.state, fetchImpl: options.fetchImpl, base: options.base })
+        const r = await exchangeWechatCode({
+          code: found.code,
+          state: found.state,
+          fetchImpl: options.fetchImpl,
+          base: options.base,
+          signal,
+        })
     // ⚠ 微信 OAuth 拿到的 accessToken **本身就是 Bearer**（参考实现 bearerOf(auth) 直接用它）。
     //   别再换 OAuthIssueAccessToken —— 那个接口只认 __Secure-ot_session cookie 链路，
     //   拿 OAuth token 去换会得到 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`
@@ -283,7 +289,7 @@ async function consoleScan(options, signal) {
         const sessionValue = pickSessionValue(cookies)
         if (sessionValue) {
           // 已经有了：可能是 profile 里本来就登录着（免扫码）
-          return await oauthFromSession(sessionValue, options, consoleCreds)
+      return await oauthFromSession(sessionValue, options, consoleCreds, signal)
         }
 
         if (!consoleCreds) consoleCreds = pickConsoleCreds(cookies)
@@ -303,7 +309,7 @@ async function consoleScan(options, signal) {
             if (signal?.aborted) break
             await sleep(POLL_MS, signal)
             const late = pickSessionValue(await session.cookies().catch(() => []))
-            if (late) return await oauthFromSession(late, options, consoleCreds)
+      if (late) return await oauthFromSession(late, options, consoleCreds, signal)
           }
           return cookieCreds(consoleCreds, {
             note:
@@ -391,7 +397,7 @@ async function credsFromPasted(raw, options) {
   if (parsed.ok) return cookieCreds(parsed.creds)
 
   const sessionValue = extractSession(raw)
-  if (sessionValue) return oauthFromSession(sessionValue, options, null)
+      if (sessionValue) return oauthFromSession(sessionValue, options, null, options.signal)
 
   throw new CookieError(
     parsed.code,
@@ -455,7 +461,7 @@ async function importScan(options, signal) {
         if (signal?.aborted) throw new LoginError("ABORTED", "已取消导入。")
         const cookies = await session.cookies().catch(() => [])
         const sessionValue = pickSessionValue(cookies)
-        if (sessionValue) return await oauthFromSession(sessionValue, options, consoleCreds)
+        if (sessionValue) return await oauthFromSession(sessionValue, options, consoleCreds, signal)
         if (!consoleCreds) consoleCreds = pickConsoleCreds(cookies)
         if (!(await session.alive())) break
         await sleep(POLL_MS, signal)
@@ -487,7 +493,9 @@ async function importScan(options, signal) {
  * @param {object} options
  */
 async function captureAuthorize(options) {
-  const started = await startWechatLogin({ fetchImpl: options.fetchImpl, base: options.base })
+  // 配置读取放在 authorize 里会阻塞“立刻返回”的契约：用更短的超时兜住，
+  // 拿不到就让用户改走粘贴 cookie 那条路。
+  const started = await startWechatLogin({ fetchImpl: options.fetchImpl, base: options.base, timeoutMs: 8_000 })
   const cap = createQrCapturePage({
     appid: started.appid,
     redirectUri: started.redirectUri,
@@ -517,12 +525,19 @@ async function captureAuthorize(options) {
       "（远程/无界面环境：先 `ssh -L <端口>:127.0.0.1:<端口>` 再在本机浏览器打开该地址）",
     // 只给测试/取消用；宿主忽略未知字段
     __capture: cap,
-    async callback() {
+    async callback(_url, _input, signal) {
+      if (signal) {
+        try {
+          signal.addEventListener("abort", () => cap.close(), { once: true })
+        } catch {
+          /* 没有 addEventListener 的桩 */
+        }
+      }
       try {
         const { code, state } = await cap.wait
         // code → token。**微信 OAuth 的 accessToken 本身就是 Bearer**，不需要再换 JWT
         // （换 JWT 是给 __Secure-ot_session cookie 链路用的接口，拿 OAuth token 去换会失败）。
-        const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
+        const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base, signal })
         return oauthCreds({
           accessToken: r.accessToken,
           refreshToken: r.refreshToken,
@@ -619,12 +634,13 @@ function cookieCreds(creds, extra = {}) {
  * @param {object} options
  * @param {{ uin: string, skey: string, p_uin?: string, p_skey?: string } | null} fallbackConsole
  */
-async function oauthFromSession(sessionValue, options, fallbackConsole) {
+async function oauthFromSession(sessionValue, options, fallbackConsole, signal) {
   try {
     const issued = await issueAccessToken({
       session: sessionValue,
       base: options.base ?? OAUTH_BASE_LEGACY,
       fetchImpl: options.fetchImpl,
+      signal,
     })
     return oauthCreds({
       accessToken: issued.accessToken,
@@ -657,12 +673,23 @@ function pickBrowser(options) {
  * @returns {string} 取不到返回空串
  */
 export function pickSessionValue(cookies) {
+  const nowSec = Date.now() / 1000
+  const candidates = []
   for (const c of cookies ?? []) {
     if (!SESSION_NAMES.has(String(c?.name ?? "").toLowerCase())) continue
-    const v = normalizeSessionValue(c?.value)
-    if (v) return v
+    // 过期 cookie 不能导入（profile 里常留着旧账号的会话）
+    const expires = Number(c?.expires)
+    if (Number.isFinite(expires) && expires > 0 && expires < nowSec) continue
+    // 有 domain 时必须属于 orcaterm；没有 domain 的测试桩按最低优先级收下
+    const domain = String(c?.domain ?? "").toLowerCase()
+    if (domain && !/(^|\.)orcaterm\.(ai|com)$/.test(domain)) continue
+    const value = normalizeSessionValue(c?.value)
+    if (!value) continue
+    const rank = domain.endsWith("orcaterm.ai") ? 2 : domain.endsWith("orcaterm.com") ? 1 : 0
+    candidates.push({ value, rank })
   }
-  return ""
+  candidates.sort((a, b) => b.rank - a.rank)
+  return candidates[0]?.value ?? ""
 }
 
 /**

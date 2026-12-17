@@ -62,9 +62,12 @@ async function readAll(stream) {
 function framesOf(text) {
   const out = []
   for (const raw of String(text).split("\n\n")) {
-    const line = raw.trim()
-    if (!line.startsWith("data:")) continue
-    const payload = line.slice(5).trim()
+    const dataLines = String(raw)
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+    if (!dataLines.length) continue
+    const payload = dataLines.join("\n")
     if (!payload) continue
     if (payload === "[DONE]") {
       out.push("[DONE]")
@@ -444,4 +447,23 @@ test("整段信封前有空白时不能丢第一个字", async () => {
   const content = contentOf(framesOf(out))
   assert.match(content, /ORCA 42/)
   assert.ok(content.trimStart().startsWith("ORCA 42"), "不能从 sentContent 下标切 taskCompletion")
+})
+
+test("流中之后才出现的 action 用自定义事件补发", async () => {
+  const out = await readAll(translateSse(sseText({ content: "先答" }, { action: "review" })))
+  assert.match(out, /event: action/)
+  assert.match(out, /"action":"review"/)
+})
+
+test("上游空闲超过 idleMs：给 error 帧（不能永远等 reader）", async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(sseText({ content: "开头" })))
+    },
+  })
+  const out = await readAll(translateSse(body, { idleMs: 60 }))
+  const error = errorOf(out)
+  assert.ok(error)
+  assert.match(error.message, /空闲超时/)
+  assert.equal(error.status, 504)
 })

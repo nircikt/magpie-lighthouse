@@ -60,7 +60,7 @@ function isInjectedUser(message) {
  * 图片块换成 `"[image]"` 占位：presence 要让模型知道有图（真图走 files[]），
  * 但不能把 base64 灌进提示词里（几十万字符，直接把上下文顶爆）。
  */
-function textOf(content, { vision = true } = {}) {
+export function textOf(content, { vision = true } = {}) {
   if (typeof content === "string") return content
   if (Array.isArray(content)) {
     return content
@@ -423,7 +423,9 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
     : ""
 
   // system 进 input.input 的那一份只是兜底 —— 真正的注入点是 emphasisPrompt。
-  const systemPrefix = systemText ? `${SYSTEM_OPEN}\n${systemText}\n${SYSTEM_CLOSE}\n\n` : ""
+  // 兜底只放前 2k 字符：完整 system 双份会白白多花一倍 token。
+  const prefixSystem = systemText.length > 2000 ? `${systemText.slice(0, 2000)}\n…[system prefix truncated; full text is in emphasisPrompt]` : systemText
+  const systemPrefix = prefixSystem ? `${SYSTEM_OPEN}\n${prefixSystem}\n${SYSTEM_CLOSE}\n\n` : ""
 
   // 硬预算：单条超长输入 / 全 system 会话都不能把请求撑爆。
   // 先按「整条历史行」丢最老的，再把仍超长的输入截断（保留头，尾部加标记）。

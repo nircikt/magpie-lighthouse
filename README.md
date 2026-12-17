@@ -1,11 +1,11 @@
 # magpie-lighthouse
 
-> `0.2.6` · provider id：`lighthouse`
+> `0.2.7` · provider id：`lighthouse`
 
 腾讯云 Lighthouse AI 的非官方 magpie / OpenCode 插件，支持扫码登录、自动续期和 9 个模型。与腾讯云官方无关。
 
 ```powershell
-magpie plugin add github:nircikt/magpie-lighthouse#0.2.6
+magpie plugin add github:nircikt/magpie-lighthouse#0.2.7
 magpie plugin login lighthouse
 magpie provider on lighthouse
 magpie provider test lighthouse
@@ -48,8 +48,12 @@ Hy3、Hy4-preview 的官方配置已停用（权重 0），没有有效公开倍
 - **输出上限**：上游请求体没有 `max_tokens` 字段，客户端设置不会生效，`limit.output` 只是声明值。
 - **思考**：思考型模型默认开启；请求带 `reasoning_effort: "none"`（或 `thinking:false`）可关闭，其它请求不会回传 `reasoning_content`。
 - **限流**：同账号按 6 秒间隔排队（严格 10 次/分钟）；需要突发可设 `LIGHTHOUSE_BURST`，但会更容易 429。
+- **跨进程限流**：间隔状态落在 `<STATE_DIR>/pacer.json`，宿主每请求冷启动也共享；设 `LIGHTHOUSE_PACER=memory` 可退回进程内闸门。
 - **重试**：聊天 POST **不会自动重放**（避免双份计费/会话）；只有额度、倍率这类幂等读取会重试。
 - **登录页**：上游返回登录页时映射为 401 + 重新登录提示；其它 HTML 仍按 502 处理。
+- **上下文声明**：`limit.context` 取 `min(模型窗口, trim 预算/2)`；默认约 10 万 token，与插件真实能吃的 20 万字符一致，不再出现“宿主放行、插件静默截断”。
+- **空闲超时**：首字节 25s；流中 90s 无数据判超时（504），不会无限挂。
+- **action 事件**：首帧之后才出现的 `ask/review` 用 SSE `event: action` 补发，客户端可忽略。
 
 ## 使用说明
 

@@ -23,6 +23,11 @@ export function __resetRateCache() {
   cache.pending = null
 }
 
+/** 只读缓存快照（不联网）：模型列表先用它渲染，刷新在后台进行。 */
+export function peekRates() {
+  return rateCache().rates ?? {}
+}
+
 export function parseRates(payload) {
   const groups = Array.isArray(payload?.data) ? payload.data : []
   const rows = groups.find((group) => group.group === PRICING_GROUP)?.rows

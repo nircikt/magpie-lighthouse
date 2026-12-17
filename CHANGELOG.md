@@ -1,3 +1,19 @@
+## 0.2.7 — 2026-12-18
+
+**第二轮优化：跨进程闸门、流中看门狗、认证取消、契约收口**
+
+- pacer 改为跨进程文件闸门（`<stateDir>/pacer.json` + `wx` 锁，5s 残留锁自动清理）；`LIGHTHOUSE_PACER=memory` 可退回内存桶。
+- 传输：proxy 路径加「到响应头」预算；`node:https` 空闲超时默认 60s，聊天显式 90s；不 abort 正在生成的长回答。
+- SSE：流中 90s 无数据判 504；`event: action` 补发后续 ask/review；`event: error` 兼容更多客户端。
+- 上下文声明改为 `min(模型窗口, trim 预算/2)`（默认约 10 万 token），消除“宿主放行、插件静默截断”。
+- system 兜底前缀只放前 2k 字符（完整 system 仍在 emphasisPrompt），减少双份 token。
+- 认证：QR capture `close()` 立即以 ABORTED 结束；粘贴 session/配置/换票全部透传宿主 signal；`pickSessionValue` 过滤过期与跨域 cookie 并按 `.ai` 优先。
+- refreshToken 轮换校验失败时写 `lastRefreshError: REFRESH_TOKEN_ROTATION_REJECTED`，不再假装轮换成功。
+- 模型表按新契约收口：`config.models[*].id` 改为 wire id，移除废弃 `apiId`（旧配置里的 apiId 会自动迁移）。
+- 额度缓存键改用账号身份（token 续期不再清空缓存）；`limitTotal=0` 增加“未设上限”展示。
+- 模型列表先返回缓存/静态快照，倍率后台刷新，GUI 不再等 5s 网络。
+- 新增 `scripts/verify-release.mjs`（七项发布门，`--remote` / `--live` 可选）与 `npm run verify-release`。
+
 ## 0.2.6 — 2026-12-18
 
 **红队审计后的可靠性修复（传输 / 协议解析 / 请求体 / 额度 / 续期）**

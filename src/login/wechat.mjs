@@ -24,6 +24,12 @@ import os from "node:os"
 import { SESSION_COOKIE, normalizeSessionValue } from "./cookie.mjs"
 import { redactSecrets } from "../errors.mjs"
 
+/** 登录/换票请求统一用「宿主取消 + 超时」的组合信号。 */
+function timeoutSignal(signal, timeoutMs) {
+  const timer = AbortSignal.timeout(timeoutMs)
+  return signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timer]) : timer
+}
+
 /** 新版站点（`__Secure-ot_session` 在这里铸）。 */
 export const OAUTH_BASE = "https://orcaterm.ai"
 
@@ -201,6 +207,7 @@ export async function issueAccessToken({
   fetchImpl = httpFetch,
   timeoutMs = 20_000,
   now = Date.now,
+  signal,
 } = {}) {
   const value = normalizeSessionValue(session)
   if (!value) {
@@ -224,7 +231,7 @@ export async function issueAccessToken({
         cookie: SESSION_COOKIE + "=" + value
       },
       body: JSON.stringify({ action: ISSUE_ACTION, data: {} }),
-      signal: AbortSignal.timeout(timeoutMs),
+    signal: timeoutSignal(signal, timeoutMs),
     })
   } catch (err) {
     throw new LoginError(
@@ -277,7 +284,7 @@ export async function issueAccessToken({
  */
 export async function refreshOAuthToken(
   token,
-  { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now, refreshToken = "" } = {},
+  { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now, refreshToken = "", signal } = {},
 ) {
   const current = String(token ?? "").trim()
   const rt = String(refreshToken ?? "").trim()
@@ -290,7 +297,7 @@ export async function refreshOAuthToken(
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
       body: JSON.stringify({ action: REFRESH_ACTION, data }),
-      signal: AbortSignal.timeout(timeoutMs),
+    signal: timeoutSignal(signal, timeoutMs),
     })
   } catch (err) {
     throw new LoginError("NETWORK", `续期请求发不出去：${err?.message ?? err}`)
@@ -310,12 +317,15 @@ export async function refreshOAuthToken(
   }
   const claims = readTokenClaims(next)
   // 上游可能轮换 refreshToken；给了新的（且和新 access 的 jti 配套）就换成新的，否则沿用。
-  const rotatedToken = refreshTokenFor(r?.refreshToken ?? r?.refresh_token ?? r?.RefreshToken, next)
+  const rawNextToken = r?.refreshToken ?? r?.refresh_token ?? r?.RefreshToken
+  const rotatedToken = refreshTokenFor(rawNextToken, next)
   return {
     accessToken: next,
     expiresAt: claims.exp ? claims.exp * 1000 : now() + 2 * 60 * 60 * 1000,
     refreshToken: rotatedToken || rt,
     rotated: Boolean(rotatedToken && rotatedToken !== rt),
+    // 上游给了新 RT 但形状/jti 不配套：不能当成轮换成功（下次会用旧一次性 token）
+    rotationRejected: Boolean(rawNextToken && !rotatedToken),
   }
 }
 
@@ -327,13 +337,18 @@ export async function refreshOAuthToken(
  *
  * @param {{ base?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} [opts]
  */
-export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 20_000 } = {}) {
+export async function startWechatLogin({
+  base = OAUTH_BASE_LEGACY,
+  fetchImpl = httpFetch,
+  timeoutMs = 20_000,
+  signal,
+} = {}) {
   const origin = String(base).replace(/\/+$/, "")
   let res
   try {
     res = await fetchImpl(`${origin}/oauth/wechat/config`, {
       headers: { accept: "application/json", "user-agent": UA },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: timeoutSignal(signal, timeoutMs),
     })
   } catch (err) {
     throw new LoginError("NETWORK", `读取微信登录配置失败：${err?.message ?? err}`)
@@ -384,6 +399,7 @@ export async function exchangeWechatCode({
   fetchImpl = httpFetch,
   timeoutMs = 20_000,
   now = Date.now,
+  signal,
 }) {
   const c = String(code ?? "").trim()
   if (!c) throw new LoginError("NO_CODE", "回调里没有 code，请重新扫码。")
@@ -394,7 +410,7 @@ export async function exchangeWechatCode({
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": UA },
       body: JSON.stringify({ code: c, state: String(state ?? ""), client: "desktop" }),
-      signal: AbortSignal.timeout(timeoutMs),
+    signal: timeoutSignal(signal, timeoutMs),
     })
   } catch (err) {
     throw new LoginError("NETWORK", `换取登录态失败：${err?.message ?? err}`)
@@ -536,6 +552,11 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
       server.close()
     } catch {
       /* ignore */
+    }
+    // 主动关闭（用户取消）必须让等待方立刻结束：否则 callback 会一直挂到超时
+    if (!settled) {
+      settled = true
+      fail(new LoginError("ABORTED", "扫码页已关闭，登录已取消。"))
     }
   }
 

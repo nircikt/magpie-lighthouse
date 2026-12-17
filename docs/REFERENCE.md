@@ -318,6 +318,7 @@ magpie provider test lighthouse          # 出字验证
 |---|---|
 | `LIGHTHOUSE_MIN_INTERVAL_MS` | 覆盖同账号最小间隔（排查限流时用，调小等于主动撞 429） |
 | `LIGHTHOUSE_BURST` | 节流桶容量（默认 1 = 严格按间隔发）。调大等于允许突发，超过 10 次/分钟会 429 |
+| `LIGHTHOUSE_PACER` | `memory` = 只用进程内闸门；默认使用 `<STATE_DIR>/pacer.json` 跨进程闸门 |
 | `LIGHTHOUSE_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
 | `LIGHTHOUSE_TRANSPORT` | `https`（默认）= `node:https` 直连；`fetch` = 退回全局 fetch + 临时剥代理变量 |
 | `LIGHTHOUSE_DIRECT_FETCH` | 只对 `LIGHTHOUSE_TRANSPORT=fetch` 生效：设 `0` 关掉「剥代理」 |

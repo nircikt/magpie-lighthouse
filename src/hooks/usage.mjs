@@ -48,6 +48,7 @@ export function parseQuota(payload, agent) {
     ...(hasLimit ? { used: (used / quota.limitTotal) * 100 } : {}),
     amount: used,
     ...(hasLimit ? { limit: quota.limitTotal } : {}),
+    ...(hasLimit ? {} : { display: `未设上限 · 已用 ${Number(used.toFixed(4))} 积分` }),
     unit: "积分",
     ...(startsAt === undefined ? {} : { startsAt }),
     ...(end === undefined ? {} : { resetsAt: end + 1000 }),
@@ -97,9 +98,10 @@ export function usageHook() {
 
     const cache = usageCache()
     const now = Date.now()
-    const hit = cache.entries.get(cred.key)
+    const cacheKey = cred.lane ?? cred.key
+    const hit = cache.entries.get(cacheKey)
     if (hit && hit.until > now) return hit.value
-    const pending = cache.inflight.get(cred.key)
+    const pending = cache.inflight.get(cacheKey)
     if (pending) return pending
 
     const task = (async () => {
@@ -120,7 +122,7 @@ export function usageHook() {
         fresh = true
       }
       const ttl = fresh ? SUCCESS_TTL_MS : FAILURE_TTL_MS
-      cache.entries.set(cred.key, { until: Date.now() + ttl, value })
+      cache.entries.set(cacheKey, { until: Date.now() + ttl, value })
       if (cache.entries.size > CACHE_CAP) {
         for (const [key, entry] of cache.entries) {
           if (entry.until <= Date.now() || cache.entries.size > CACHE_CAP) cache.entries.delete(key)
@@ -128,9 +130,9 @@ export function usageHook() {
         }
       }
       return value
-    })().finally(() => cache.inflight.delete(cred.key))
+    })().finally(() => cache.inflight.delete(cacheKey))
 
-    cache.inflight.set(cred.key, task)
+    cache.inflight.set(cacheKey, task)
     return task
   }
 }

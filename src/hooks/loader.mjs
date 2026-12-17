@@ -65,10 +65,10 @@ import {
   chatUrlFor,
   DEFAULT_AGENT,
 } from "../context.mjs"
-import { toUpstreamBody, trimTranscript } from "../body.mjs"
+import { textOf, toUpstreamBody, trimTranscript } from "../body.mjs"
 import { collectCompletion, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
-import { createPacer } from "../pacing.mjs"
+import { createFilePacer, createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
 import { csrfCode } from "../login/cookie.mjs"
 
@@ -248,15 +248,6 @@ export function authHeaders(cred) {
   if (cred.p_skey) parts.push(`p_skey=${cred.p_skey}`)
   if (cred.p_uin) parts.push(`p_uin=${cred.p_uin}`)
   return { cookie: parts.join("; ") }
-}
-
-/** 消息正文的纯文本（用于估算 transcript 字符数）*/
-function textOf(content) {
-  if (typeof content === "string") return content
-  if (Array.isArray(content)) {
-    return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
-  }
-  return ""
 }
 
 function transcriptChars(messages) {
@@ -694,7 +685,11 @@ export function parseInitBody(body) {
 
 async function penalize(state, cred) {
   if (!state?.pacer || !cred?.key) return
-  safeCall(() => state.pacer.penalize(cred.key))
+  try {
+    await state.pacer.penalize(cred.lane ?? cred.key)
+  } catch {
+    /* 惩罚失败不该拦请求 */
+  }
 }
 
 async function handleChat(args, creds, state) {
@@ -777,6 +772,9 @@ async function handleChat(args, creds, state) {
       body: JSON.stringify(upstream),
       signal,
       retry: 0,
+      // 聊天允许更长的 TTFB；流中空闲 90s 判定上游装死
+      ttfbMs: 30_000,
+      idleMs: 90_000,
     })
   } catch (err) {
     if (signal?.aborted || err?.name === "AbortError") {
@@ -962,12 +960,17 @@ function resolveMinInterval(options = {}) {
  */
 export function loaderHook(input = {}, options = {}) {
   const minIntervalMs = resolveMinInterval(options)
-  // 闸门挂进程级：Gateway 与 GUI 各加载一份模块时不能各排各的队。
-  // key 带 minIntervalMs，测试用 0 时不会污染生产闸门。
-  const pacerKey = Symbol.for(`magpie.lighthouse.pacer:${minIntervalMs}`)
+  // 闸门优先用跨进程文件锁（宿主可能每请求冷启动）；显式 LIGHTHOUSE_PACER=memory
+  // 或 minIntervalMs=0（测试）时退回进程内令牌桶。
+  const useMemoryPacer = minIntervalMs <= 0 || String(process.env.LIGHTHOUSE_PACER ?? "").toLowerCase() === "memory"
   const state = {
     minIntervalMs,
-    pacer: (globalThis[pacerKey] ??= createPacer({ minIntervalMs, penaltyMs: PENALTY_MS })),
+    pacer: useMemoryPacer
+      ? (globalThis[Symbol.for(`magpie.lighthouse.pacer:${minIntervalMs}`)] ??= createPacer({
+          minIntervalMs,
+          penaltyMs: PENALTY_MS,
+        }))
+      : createFilePacer({ minIntervalMs, penaltyMs: PENALTY_MS }),
     sessions: new Map(),
     // 本次请求打哪个产品线入口（agentFor 按 模型前缀/LIGHTHOUSE_AGENT 解析后挂上来）
     agent: DEFAULT_AGENT,

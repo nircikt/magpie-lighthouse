@@ -18,6 +18,9 @@
 // 可注入 `now` 与 `sleep`：测试用假时钟 + 记录型 sleep，完全不联网、不真睡。
 
 import { MIN_REQUEST_INTERVAL_MS } from "./context.mjs"
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 /** 没有 key 的调用方落在这个桶（=「没有账号信息的那几个调用点」）。 */
 const DEFAULT_KEY = "*"
@@ -129,6 +132,156 @@ export function createPacer({
       const lane = laneOf(key)
       refill(lane)
       return lane.tokens
+    },
+  }
+}
+
+/**
+ * 跨进程的账号节流（宿主可能每个请求冷启动插件）。
+ *
+ * 内存里那份 `createPacer` 只能在单进程内保证间隔；magpie 的插件宿主可能每次请求
+ * 都是新进程，6s 闸门等于不存在。这里把「上次发送时间 / 冷却截止」落到
+ * `<stateDir>/pacer.json`，用 `wx` 锁做 read-modify-write，跨进程也按账号串行。
+ *
+ * - 锁超过 5s 视为残留（进程崩了），直接删除重试
+ * - 只保存 lastAt / coolUntil，文件很小；1 小时没出现的条目会被清掉
+ * - 拿锁失败/文件坏掉时退化为「按间隔 sleep」，绝不因为闸门自身故障拦住请求
+ */
+export function createFilePacer({
+  dir = process.env.LIGHTHOUSE_STATE_DIR?.trim() || join(homedir(), ".magpie-lighthouse"),
+  minIntervalMs = MIN_REQUEST_INTERVAL_MS,
+  penaltyMs = 60_000,
+  now = Date.now,
+  sleep,
+} = {}) {
+  const gap = Number.isFinite(minIntervalMs) && minIntervalMs > 0 ? minIntervalMs : 0
+  const penalty = Number.isFinite(penaltyMs) && penaltyMs > 0 ? penaltyMs : 0
+  const nap = typeof sleep === "function" ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const clock = typeof now === "function" ? now : Date.now
+  const file = join(dir, "pacer.json")
+  const lock = join(dir, "pacer.lock")
+  const STALE_LOCK_MS = 5_000
+  const LANE_TTL_MS = 60 * 60 * 1000
+
+  const ensureDir = () => {
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch {
+      /* 目录建不了就退化成内存间隔 */
+    }
+  }
+
+  const readState = () => {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      return parsed && typeof parsed === "object" && parsed.lanes && typeof parsed.lanes === "object"
+        ? parsed
+        : { lanes: {} }
+    } catch {
+      return { lanes: {} }
+    }
+  }
+
+  const writeState = (state) => {
+    try {
+      const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
+      writeFileSync(tmp, JSON.stringify(state))
+      renameSync(tmp, file)
+    } catch {
+      /* 写失败就让下一次重新算，不拦请求 */
+    }
+  }
+
+  const tryLock = () => {
+    ensureDir()
+    try {
+      const fd = openSync(lock, "wx")
+      closeSync(fd)
+      return true
+    } catch {
+      try {
+        if (clock() - statSync(lock).mtimeMs > STALE_LOCK_MS) {
+          unlinkSync(lock)
+          return tryLock()
+        }
+      } catch {
+        /* 锁文件刚好消失：让外层重试 */
+      }
+      return false
+    }
+  }
+
+  const unlock = () => {
+    try {
+      unlinkSync(lock)
+    } catch {
+      /* 已经没了 */
+    }
+  }
+
+  const withLock = async (fn) => {
+    for (let i = 0; i < 40; i++) {
+      if (tryLock()) {
+        try {
+          return fn()
+        } finally {
+          unlock()
+        }
+      }
+      await nap(25)
+    }
+    return fn() // 锁竞争异常：不做 read-modify-write 保护，退化为单次计算
+  }
+
+  const prune = (lanes) => {
+    const cutoff = clock() - LANE_TTL_MS
+    for (const [key, lane] of Object.entries(lanes)) {
+      if (!lane || Math.max(Number(lane.lastAt) || 0, Number(lane.coolUntil) || 0) < cutoff) delete lanes[key]
+    }
+  }
+
+  return {
+    async wait(key) {
+      if (gap === 0) return
+      const laneKey = String(key ?? "").trim() || "*"
+      for (;;) {
+        const waitMs = await withLock(() => {
+          const state = readState()
+          prune(state.lanes)
+          const lane = state.lanes[laneKey] ?? {}
+          const t = clock()
+          const readyAt = Math.max((Number(lane.lastAt) || 0) + gap, Number(lane.coolUntil) || 0)
+          if (t >= readyAt) {
+            state.lanes[laneKey] = { lastAt: t, coolUntil: Number(lane.coolUntil) || 0 }
+            writeState(state)
+            return 0
+          }
+          // 先写回裁剪结果，避免文件无限增长
+          writeState(state)
+          return Math.min(readyAt - t, 5_000)
+        })
+        if (waitMs <= 0) return
+        await nap(waitMs)
+      }
+    },
+    async penalize(key) {
+      if (penalty === 0) return
+      const laneKey = String(key ?? "").trim() || "*"
+      await withLock(() => {
+        const state = readState()
+        const lane = state.lanes[laneKey] ?? {}
+        const until = clock() + penalty
+        state.lanes[laneKey] = {
+          lastAt: clock(),
+          coolUntil: Math.max(Number(lane.coolUntil) || 0, until),
+        }
+        writeState(state)
+      })
+    },
+    /** 诊断/测试：读某个 lane 的当前状态 */
+    lane(key) {
+      const laneKey = String(key ?? "").trim() || "*"
+      return readState().lanes[laneKey] ?? null
     },
   }
 }

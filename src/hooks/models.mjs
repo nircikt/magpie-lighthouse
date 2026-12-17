@@ -16,12 +16,16 @@
 //   `LLM(x) is not loaded`。
 
 import { providerModels } from "../context.mjs"
-import { readRates } from "../pricing.mjs"
+import { peekRates, readRates } from "../pricing.mjs"
 
 export function modelsHook() {
   return async (_getAuth) => {
     // 未登录也照常返回：provider 卡片的模型列表必须先有内容（铁律 1）。
     // getAuth 不参与目录读取；官方模型费率是公开配置，无需账号凭据。
-    return providerModels(await readRates())
+    // 不在 models() 里 await 公开倍率：断网时 GUI 模型列表不该等满 5 秒。
+    // 先返回缓存/静态快照，后台刷新下一次生效。
+    const rates = peekRates()
+    void readRates().catch(() => {})
+    return providerModels(rates)
   }
 }

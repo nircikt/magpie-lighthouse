@@ -175,7 +175,7 @@ export function directGet(url, opts = {}) {
  *   body: ReadableStream, text(): Promise<string>, json(): Promise<any>, clone(): object,
  * }>}
  */
-export function directRequest(method, url, { headers, body, signal, timeoutMs, connectHost } = {}) {
+export function directRequest(method, url, { headers, body, signal, timeoutMs, connectHost, idleMs } = {}) {
   return new Promise((resolve, reject) => {
     let target
     try {
@@ -408,7 +408,7 @@ export function directRequest(method, url, { headers, body, signal, timeoutMs, c
     // socket 空闲超时（对齐 X-Stainless-Read-Timeout: 600.0 的语义）。
     // 与 abort 对称：响应头已到时也把响应流一起销毁，text()/正在读的流
     // 以超时错误收尾，而不是等 600s 后才发现连接早死了。
-    const idle = Number(timeoutMs) > 0 ? Number(timeoutMs) : 600_000
+    const idle = Number(timeoutMs) > 0 ? Number(timeoutMs) : Number(idleMs) > 0 ? Number(idleMs) : 60_000
     req.setTimeout(idle, () => {
       const err = new Error(`上游 ${idle}ms 无数据（空闲超时）`)
       if (responded && response && !response.readableEnded) {
@@ -616,11 +616,23 @@ export async function httpFetch(input, init = {}) {
 
     for (const via of order) {
       if (via === "proxy") {
+        // 代理链路也要有「到响应头」的预算：只计时到 headers，拿到 Response 后立刻清除，
+        // 不会把正在生成的长回答一起 abort。
+        const headerBudget = Number(init?.ttfbMs) > 0 ? Number(init.ttfbMs) : DIRECT_BUDGET_MS
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), headerBudget)
+        timer.unref?.()
+        const proxySignal =
+          init?.signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([init.signal, controller.signal])
+            : controller.signal
         try {
-          const r = await globalThis.fetch(input, init)
+          const r = await globalThis.fetch(input, { ...init, signal: proxySignal })
+          clearTimeout(timer)
           noteResult("proxy", true, host)
           return r
         } catch (err) {
+          clearTimeout(timer)
           lastErr = err
           // 取消不是「链路坏了」：不参与偏好翻转
           if (init?.signal?.aborted || err?.name === "AbortError") throw err
@@ -650,6 +662,7 @@ export async function httpFetch(input, init = {}) {
           body: init?.body ?? null,
           signal,
           connectHost: ip || undefined,
+          idleMs: init?.idleMs,
         })
         noteResult("direct", true, host)
         return r

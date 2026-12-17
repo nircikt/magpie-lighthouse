@@ -151,7 +151,13 @@ export const CONTEXT_OVERRIDE = (() => {
 
 /** 声明给宿主看的上下文（token）：有覆盖用覆盖，否则用该模型的实测值（纯函数，便于测试） */
 export function declaredContext(spec, override = CONTEXT_OVERRIDE) {
-  return override || spec?.context || 0
+  if (override) return override
+  const real = Number(spec?.context) || 0
+  if (!real) return 0
+  // 对外声明必须与插件真实能吃下的量一致：trim 预算按最保守的 2 字符/token 折算。
+  // 只声明上游窗口、实际却先裁一半，会让宿主把请求放进来再被插件静默截断。
+  const byBudget = Math.floor(TRIM_THRESHOLD_CHARS / 2)
+  return byBudget > 0 ? Math.min(real, byBudget) : real
 }
 
 /** 裁剪阈值（字符）也可覆盖：LIGHTHOUSE_TRIM_CHARS。默认 20 万字符 —— 超过后模型开始漏读中间 */
@@ -344,8 +350,9 @@ export function staticModels() {
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
     out[spec.name] = {
-      id: spec.name,
-      apiId: spec.id,
+      // 新契约：`id` 必须是上游真正接受的 wire id；展示名放在键和 `name`。
+      // 旧字段 `apiId` 已废弃（0.1.5560 起不被识别）。
+      id: spec.id,
       name: spec.name,
       ...(spec.rate === undefined ? {} : { rate: spec.rate }),
       // 只有实测确认能收图的模型才声明 attachment：
