@@ -239,8 +239,11 @@ function fileFromDataUri(raw, index) {
   if (String(m[2] ?? "").toLowerCase() !== ";base64") return null
   const base64 = String(m[3] ?? "").replace(/\s+/g, "")
   if (!base64) return null
-  // 只在本地解一次拿真实字节数（限额用）；发上去的仍是**裸 base64 字符串**
-  const size = Buffer.from(base64, "base64").length
+  // 只在本地算真实字节数（限额用）；发上去的仍是**裸 base64 字符串**。
+  // 不解码：10MB 图解码一次就是一次几十 MB 的分配，公式足够。
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0
+  const size = Math.floor((base64.length * 3) / 4) - padding
   if (size === 0) return null
   return {
     name: `image-${index}.${extFor(media)}`,

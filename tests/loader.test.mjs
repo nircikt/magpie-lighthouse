@@ -183,10 +183,9 @@ test("loader：max_tokens 夹紧到 8096（超了不发上游）", async () => {
   assert.equal(body.max_tokens, undefined)
   assert.equal(body.max_completion_tokens, undefined)
 
-  // 夹紧本身在 prepareChat 里，可单独验证
-  assert.equal(prepareChat({ max_tokens: 999999 }).body.max_tokens, 8096)
+  // 上游没有输出上限字段：不再假装夹紧，客户端原值保留在内存里但不会发上游
+  assert.equal(prepareChat({ max_tokens: 999999 }).body.max_tokens, 999999)
   assert.equal(prepareChat({ max_tokens: 4096 }).body.max_tokens, 4096)
-  assert.equal(prepareChat({ max_completion_tokens: 128000 }).body.max_completion_tokens, 8096)
 })
 
 test("loader：超 20 万字符先裁最老轮次，最后一条永远保留", async () => {
@@ -452,17 +451,20 @@ test("actionOf：认 ask / review / done", () => {
 })
 
 test("failureResponse：分流表逐条（错误信封 → 状态码 + 类型 + 头）", async () => {
-  const rate = failureResponse(JSON.stringify({ code: 429, message: "too many" }))
+  const rate = await failureResponse(JSON.stringify({ code: 429, message: "too many" }))
   assert.equal(rate.status, 429)
   assert.equal(rate.headers.get("retry-after"), "60")
 
-  const auth = failureResponse(JSON.stringify({ code: 500, message: "VERIFY_SKEY_UIN_FAILED" }))
+  const longer = await failureResponse(JSON.stringify({ code: 429, message: "too many" }), { retryAfterSec: 120 })
+  assert.equal(longer.headers.get("retry-after"), "120", "上游 Retry-After 更大时取上游值")
+
+  const auth = await failureResponse(JSON.stringify({ code: 500, message: "VERIFY_SKEY_UIN_FAILED" }))
   assert.equal(auth.status, 401)
   assert.equal(auth.headers.get("x-magpie-sign-in"), "expired")
 
   // 结构化错误里没提状态码 → 502；裸 HTTP 状态 → 透传
-  assert.equal(failureResponse(JSON.stringify({ message: "weird" })).status, 502)
-  assert.equal(failureResponse("boom", { httpStatus: 503 }).status, 503)
+  assert.equal((await failureResponse(JSON.stringify({ message: "weird" }))).status, 502)
+  assert.equal((await failureResponse("boom", { httpStatus: 503 })).status, 503)
 })
 
 test("loader：SSE 字段名被网络分片成 d/da/dat 时仍按 SSE 处理（不能判 502）", async () => {

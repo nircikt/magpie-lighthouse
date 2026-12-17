@@ -58,6 +58,21 @@ export function createPacer({
   const clock = typeof now === "function" ? now : Date.now
   const nap =
     typeof sleep === "function" ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const abortError = () => Object.assign(new Error("Aborted"), { name: "AbortError" })
+  const waitNap = (ms, signal) => {
+    if (!signal) return nap(ms)
+    if (signal.aborted) return Promise.reject(abortError())
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, ms)
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(abortError())
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+      // 正常醒来时摘掉监听，避免长队列累积
+      setTimeout(() => signal.removeEventListener("abort", onAbort), ms + 10).unref?.()
+    })
+  }
 
   /** key → { tokens: 剩余令牌（小数）, at: 上次结算时刻, coolUntil: 冷却到什么时候 } */
   const lanes = new Map()
@@ -100,13 +115,14 @@ export function createPacer({
      * 扣减是**同步**完成的，所以同一 tick 里并发发起的 N 个请求会依次扣掉 N 个令牌，
      * 桶空之后的那些才需要等。
      */
-    async wait(key) {
+    async wait(key, { signal } = {}) {
       if (gap === 0) return // 闸关掉：直接放行
+      if (signal?.aborted) throw abortError()
       const lane = laneOf(key)
       for (;;) {
         const t = refill(lane)
         if (t < lane.coolUntil) {
-          await nap(lane.coolUntil - t)
+          await waitNap(lane.coolUntil - t, signal)
           continue
         }
         if (lane.tokens >= 1) {
@@ -114,7 +130,7 @@ export function createPacer({
           return
         }
         // 桶空：等下一个令牌到账（不足一个就按比例等）
-        await nap(Math.ceil((1 - lane.tokens) * gap))
+        await waitNap(Math.ceil((1 - lane.tokens) * gap), signal)
       }
     },
 
@@ -157,6 +173,20 @@ export function createFilePacer({
   const gap = Number.isFinite(minIntervalMs) && minIntervalMs > 0 ? minIntervalMs : 0
   const penalty = Number.isFinite(penaltyMs) && penaltyMs > 0 ? penaltyMs : 0
   const nap = typeof sleep === "function" ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const abortError = () => Object.assign(new Error("Aborted"), { name: "AbortError" })
+  const waitNap = (ms, signal) => {
+    if (!signal) return nap(ms)
+    if (signal.aborted) return Promise.reject(abortError())
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, ms)
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(abortError())
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+      setTimeout(() => signal.removeEventListener("abort", onAbort), ms + 10).unref?.()
+    })
+  }
   const clock = typeof now === "function" ? now : Date.now
   const file = join(dir, "pacer.json")
   const lock = join(dir, "pacer.lock")
@@ -241,8 +271,9 @@ export function createFilePacer({
   }
 
   return {
-    async wait(key) {
+    async wait(key, { signal } = {}) {
       if (gap === 0) return
+      if (signal?.aborted) throw abortError()
       const laneKey = String(key ?? "").trim() || "*"
       for (;;) {
         const waitMs = await withLock(() => {
@@ -261,7 +292,7 @@ export function createFilePacer({
           return Math.min(readyAt - t, 5_000)
         })
         if (waitMs <= 0) return
-        await nap(waitMs)
+        await waitNap(waitMs, signal)
       }
     },
     async penalize(key) {

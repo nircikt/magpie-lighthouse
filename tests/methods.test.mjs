@@ -152,7 +152,7 @@ test("cookie.callback 粘 uin+skey → 旧链路 creds（kind:cookie）", async 
   assert.equal(creds.type, "success")
   assert.equal(creds.metadata.kind, "cookie")
   assert.equal(creds.metadata.uin, UIN)
-  assert.equal(creds.metadata.skey, SKEY)
+  assert.equal(creds.metadata.skey, undefined, "metadata 不再重复存 skey")
   assert.match(creds.access, /^uin=o1234567890; skey=/)
   assert.equal(creds.expires, 0, "控制台会话没有固定到期时间，别编")
   assert.equal(creds.uid, `lighthouse:uin:${UIN}`, "uid 必须稳定，否则每次登录多一张卡片")

@@ -50,13 +50,12 @@
 //   所以不能「哪个字段有就用哪个」。
 
 import { randomUUID } from "node:crypto"
-import { appendFileSync } from "node:fs"
+import { appendFile } from "node:fs"
 
 import {
   BASE_V1,
   CHAT_URL,
   DEFAULT_MODEL,
-  MAX_TOKENS_CAP,
   MIN_REQUEST_INTERVAL_MS,
   TRIM_THRESHOLD_CHARS,
   canonicalModelId,
@@ -117,11 +116,11 @@ const SIGN_IN_HINT =
 function debugLog(line) {
   const f = process.env.LIGHTHOUSE_DEBUG_FILE
   if (!f) return
-  try {
-    appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
-  } catch {
+  // JSONL：排障时可直接按 ts/msg 过滤；异步写，不阻塞请求。
+  const entry = `${JSON.stringify({ ts: new Date().toISOString(), msg: redactUrl(String(line)).slice(0, 2000) })}\n`
+  appendFile(f, entry, () => {
     /* 调试日志失败不影响业务 */
-  }
+  })
 }
 
 // ── 小工具 ───────────────────────────────────────────────────────────
@@ -167,14 +166,6 @@ export function prepareChat(args = {}) {
   const requested = String(body.model ?? "").trim()
   const model = requested ? canonicalModelId(requested) : DEFAULT_MODEL
   body.model = model
-
-  // max_tokens 夹紧：超 8096 不发上游（SPEC §3）
-  for (const key of ["max_tokens", "max_completion_tokens"]) {
-    const value = body[key]
-    if (value === undefined || value === null || value === "") continue
-    const n = Number(value)
-    if (Number.isFinite(n) && n > MAX_TOKENS_CAP) body[key] = MAX_TOKENS_CAP
-  }
 
   // 超 20 万字符先裁最老轮次：上游有效上下文 ~200k 字符，超了会丢中间或直接失败
   const messages = Array.isArray(body.messages) ? body.messages : []
@@ -243,7 +234,7 @@ async function handleChat(args, creds, state) {
   const agent = agentFor(body.model)
   const prepared = prepareChat(body)
   state.agent = agent
-  const session = sessionFor(state.sessions, cred.key, body.sessionID ?? body.session_id, agent)
+  const session = sessionFor(state.sessions, cred.lane ?? cred.key, body.sessionID ?? body.session_id, agent)
   const upstream = buildUpstream(prepared, session, cred, agent)
 
   const headers = {
@@ -260,19 +251,23 @@ async function handleChat(args, creds, state) {
     ...(cred.kind === "oauth" ? { "x-product": "orcaterm" } : {}),
   }
 
+  const clientSignal = state.signal ?? body.signal
+
   // 节流：同账号最小间隔 6000ms（10 次/分钟）。minIntervalMs=0 时整段跳过（测试/压测用）
   if (state.minIntervalMs > 0) {
     try {
       // 用账号身份（openid/uin）而不是 token 做桶 key：token 续期不该重置限流身份
-      await state.pacer.wait(cred.lane ?? cred.key)
-    } catch {
+      await state.pacer.wait(cred.lane ?? cred.key, { signal: clientSignal })
+    } catch (err) {
+      if (clientSignal?.aborted || err?.name === "AbortError") {
+        return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+      }
       /* pacer 自己出错不该拦请求 */
     }
   }
 
   // 首字节预算：25s 内必须拿到可判定的响应头/首块，之后交给流式解析。
   // 这是整条请求唯一的「上游装死」保护；没有它，peek/读流可以无限挂。
-  const clientSignal = state.signal ?? body.signal
   const ttfb = new AbortController()
   const ttfbTimer = setTimeout(() => ttfb.abort(), 25_000)
   ttfbTimer.unref?.()
@@ -331,6 +326,7 @@ async function handleChat(args, creds, state) {
     return failureResponse(text, {
       httpStatus: Number(res.status) || 0,
       onRateLimit: () => penalize(state, cred),
+      retryAfterSec: Number(res.headers?.get?.("retry-after")),
     })
   }
 

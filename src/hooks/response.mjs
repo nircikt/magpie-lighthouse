@@ -75,10 +75,10 @@ function messageOf(info, text) {
  * 上游错误 → OpenAI 错误响应。**分流表的实现就在这里**。
  *
  * @param {string} text 上游响应体原文
- * @param {{ httpStatus?: number, onRateLimit?: () => void }} [hint]
+ * @param {{ httpStatus?: number, onRateLimit?: () => void | Promise<void>, retryAfterSec?: number }} [hint]
  */
-export function failureResponse(text, hint = {}) {
-  const { httpStatus = 0, onRateLimit } = hint
+export async function failureResponse(text, hint = {}) {
+  const { httpStatus = 0, onRateLimit, retryAfterSec } = hint
   const payload = parseUpstreamText(text)
   const structured = payload !== null && typeof payload === "object"
 
@@ -100,11 +100,22 @@ export function failureResponse(text, hint = {}) {
 
   if (limited) {
     // 打满 = 200 + {"code":429}（SPEC §3）。先罚这个账号的 pacer，再回 429 + Retry-After
-    if (typeof onRateLimit === "function") safeCall(onRateLimit)
+    if (typeof onRateLimit === "function") {
+      try {
+        await onRateLimit()
+      } catch {
+        /* 惩罚失败不该拦请求 */
+      }
+    }
+    // 上游给了 Retry-After 就取宽的那一个（至少 60s，避免立刻再撞）
+    const upstreamRetry = Number(retryAfterSec)
+    const wait = Number.isFinite(upstreamRetry) && upstreamRetry > 0
+      ? Math.max(PENALTY_MS / 1000, upstreamRetry)
+      : PENALTY_MS / 1000
     return errorResponse(429, messageOf(info, text), {
       code: "rate_limited",
       type: "rate_limit_error",
-      retryAfterSec: PENALTY_MS / 1000,
+      retryAfterSec: wait,
     })
   }
 

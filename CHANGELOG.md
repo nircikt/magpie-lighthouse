@@ -1,3 +1,17 @@
+## 0.2.9 — 2026-12-18
+
+**第三轮优化：取消语义、惩罚顺序、资源与安全细节**
+
+- pacer 支持取消信号：客户端在排队期间断开立即返回 499，不再等满 6 秒。
+- `failureResponse` 改为 async，429 惩罚（文件 pacer）写完再返回；采纳上游 `Retry-After`（取更大值）。
+- 会话 key 改用 `cred.lane`（账号身份），token 续期不再换 cid；修正 context 注释与实现不一致。
+- 图片字节数用 base64 公式计算（不再为限额解码整张图）；`estimateTokens` 超长文本采样。
+- `LIGHTHOUSE_CONTEXT_TOKENS` 覆盖值被 trim 预算夹住；`max_tokens` 不再做无效夹紧（上游无该字段）。
+- debug 日志改 JSONL 异步写；`redactSecrets` 覆盖 JSON 形态的 skey/token/csrfCode。
+- 认证：`pickConsoleCreds` 过滤过期 cookie；QR capture 主绑 IPv4 + `::1` best-effort；metadata 不再重复存 skey/p_skey；JWT 降级 cookie 写 `fallback:"cookie"`。
+- `index.mjs` 不再导出测试用 `_internal`。
+- 新增 `tests/net.test.mjs`（重试次数、per-host 偏好、取消不翻转）与 5 条静态发布探针。
+
 ## 0.2.8 — 2026-12-18
 
 **结构拆分（行为不变）**

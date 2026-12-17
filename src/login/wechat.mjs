@@ -482,7 +482,7 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
   ready.catch(() => {})
   wait.catch(() => {})
 
-  const server = http.createServer((req, res) => {
+  const makeServer = () => http.createServer((req, res) => {
     // 这个 handler 跑在宿主的事件循环里：抛出去就是未捕获异常
     req.on("error", () => {})
     res.on("error", () => {})
@@ -497,6 +497,8 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
       }
     }
   })
+  const server = makeServer()
+  const extraServers = []
 
   const bound = new Set()
 
@@ -553,6 +555,13 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
     } catch {
       /* ignore */
     }
+    for (const extra of extraServers.splice(0)) {
+      try {
+        extra.close()
+      } catch {
+        /* ignore */
+      }
+    }
     // 主动关闭（用户取消）必须让等待方立刻结束：否则 callback 会一直挂到超时
     if (!settled) {
       settled = true
@@ -583,6 +592,25 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
         }
       }
       server.unref?.()
+      // localhost 在 Windows 上常先解析到 ::1：IPv4 主绑，再 best-effort 补一个 ::1 监听。
+      if (host === "127.0.0.1" || host === "localhost") {
+        try {
+          const v6 = makeServer()
+          v6.once("error", () => {
+            try {
+              v6.close()
+            } catch {
+              /* 系统没开 IPv6 */
+            }
+          })
+          v6.listen(actual, "::1", () => {
+            extraServers.push(v6)
+            v6.unref?.()
+          })
+        } catch {
+          /* 没有 IPv6 就只留 IPv4 */
+        }
+      }
       readyResolve(`http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actual}/login`)
     })
   } catch (err) {

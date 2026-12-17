@@ -433,11 +433,15 @@ export function parseDelta(obj, state = {}) {
 
 /** 上游不给 token 数，这里按字符估：CJK 约 1 token/字，拉丁约 4 字符/token。 */
 export function estimateTokens(text) {
+  const full = String(text ?? "")
+  if (!full) return 0
+  // 超长文本按头尾采样，避免每次 usage 估算都扫几十万字
+  const sample = full.length > 40_000 ? `${full.slice(0, 30_000)}${full.slice(-10_000)}` : full
   let tokens = 0
-  for (const ch of String(text ?? "")) {
+  for (const ch of sample) {
     tokens += ch.codePointAt(0) > 0x2e80 ? 1 : 0.25
   }
-  return Math.ceil(tokens)
+  return Math.ceil(tokens * (full.length / sample.length))
 }
 
 /**

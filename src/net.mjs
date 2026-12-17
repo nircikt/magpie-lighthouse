@@ -436,10 +436,17 @@ export function directRequest(method, url, { headers, body, signal, timeoutMs, c
 
 /** @type {null | ((input: any, init?: any) => Promise<any>)} */
 let testOverride = null
+/** @type {null | ((method: string, url: string, opts: any) => Promise<any>)} */
+let directOverride = null
 
 /** 仅供测试：替换 httpFetch 的实现（传 null 恢复） */
 export function __setHttpFetchForTest(fn) {
   testOverride = typeof fn === "function" ? fn : null
+}
+
+/** 仅供测试：替换直连传输（不碰真网络） */
+export function __setDirectRequestForTest(fn) {
+  directOverride = typeof fn === "function" ? fn : null
 }
 
 /**
@@ -657,13 +664,14 @@ export async function httpFetch(input, init = {}) {
         } catch {
           ip = ""
         }
-        const r = await directRequest(method, url, {
+        const directOpts = {
           headers: init?.headers,
           body: init?.body ?? null,
           signal,
           connectHost: ip || undefined,
           idleMs: init?.idleMs,
-        })
+        }
+        const r = directOverride ? await directOverride(method, url, directOpts) : await directRequest(method, url, directOpts)
         noteResult("direct", true, host)
         return r
       } catch (err) {

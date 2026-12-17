@@ -151,13 +151,14 @@ export const CONTEXT_OVERRIDE = (() => {
 
 /** 声明给宿主看的上下文（token）：有覆盖用覆盖，否则用该模型的实测值（纯函数，便于测试） */
 export function declaredContext(spec, override = CONTEXT_OVERRIDE) {
-  if (override) return override
+  // 覆盖值也不能超过 trim 预算：否则宿主按大窗口放行、插件仍会截断
+  const budget = Math.floor(TRIM_THRESHOLD_CHARS / 2)
+  if (override) return budget > 0 ? Math.min(override, budget) : override
   const real = Number(spec?.context) || 0
   if (!real) return 0
   // 对外声明必须与插件真实能吃下的量一致：trim 预算按最保守的 2 字符/token 折算。
   // 只声明上游窗口、实际却先裁一半，会让宿主把请求放进来再被插件静默截断。
-  const byBudget = Math.floor(TRIM_THRESHOLD_CHARS / 2)
-  return byBudget > 0 ? Math.min(real, byBudget) : real
+  return budget > 0 ? Math.min(real, budget) : real
 }
 
 /** 裁剪阈值（字符）也可覆盖：LIGHTHOUSE_TRIM_CHARS。默认 20 万字符 —— 超过后模型开始漏读中间 */
@@ -420,8 +421,9 @@ export function providerModels(rates = {}) {
  *   两边共用同一套后端，服务端靠它把会话归到对应产品线的配额/风控上。改成别的前缀可能让上游把请求
  *   当成未知产品线（表现为 服务繁忙 或 cid 不被接受），所以这里与 CHAT_URL 的 name= 保持一致。
  *
- * 每次请求一个新 cid 是**有意**的：会话不靠 id 串（历史写成 transcript），
- * 复用 cid 反而会让上游把两段无关的对话接到同一串上下文里。
+ * cid 按「账号 + agent + 客户端 sessionID」复用：同一 session 内上游可以沿用会话状态；
+ * 换 sessionID 才换 cid。历史仍然走 transcript（historyMessages 恒空），
+ * 所以两段无关对话不会被拼到同一个 cid 上。
  */
 export function newConversationId(agent = DEFAULT_AGENT) {
   const a = AGENTS.includes(String(agent).toLowerCase()) ? String(agent).toLowerCase() : DEFAULT_AGENT

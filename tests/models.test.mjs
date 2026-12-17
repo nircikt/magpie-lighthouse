@@ -262,7 +262,7 @@ test("package.json 的 magpie 元数据与源码一致", () => {
 test("上下文声明：不超过 trim 预算，LIGHTHOUSE_CONTEXT_TOKENS 可统一覆盖", async () => {
   const { declaredContext } = await import("../src/context.mjs")
   assert.equal(declaredContext({ context: 128000 }, 0), 100_000, "不覆盖时取 min(模型窗口, trim 预算)")
-  assert.equal(declaredContext({ context: 128000 }, 200000), 200000, "覆盖优先")
+  assert.equal(declaredContext({ context: 128000 }, 200000), 100_000, "覆盖值也要被 trim 预算夹住")
   assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
   // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
   const stat = staticModels()

@@ -947,6 +947,31 @@ for (const r of results) {
   if (r.level !== "pass" && r.fix) console.log(`        → ${r.fix}`)
 }
 
+grp("⑩ 静态探针（发布前必过）")
+{
+  const manifest = parseJson(join(ROOT, "package.json")).value ?? {}
+  const files = Array.isArray(manifest.files) ? manifest.files : []
+  ok(
+    files.includes("tests") && files.includes("scripts"),
+    "files 白名单包含 tests 与 scripts",
+    `files：${files.join(", ")}`,
+  )
+
+  const srcText = walk(join(ROOT, "src"))
+    .map((file) => readText(file) ?? "")
+    .join("\n")
+  ok(!/\uFFFD/.test(srcText), "src 没有 U+FFFD 乱码", "编码坏了会让源码看起来“正常”但字符串已损坏")
+
+  const responseSrc = readText(join(ROOT, "src/hooks/response.mjs")) ?? ""
+  ok(/retry-after/.test(responseSrc), "429 响应包含 Retry-After", "缺了它宿主会反复打同一个号")
+
+  const loaderSrc = readText(join(ROOT, "src/hooks/loader.mjs")) ?? ""
+  ok(/retry:\s*0/.test(loaderSrc), "聊天 POST 显式 retry:0", "计费 POST 不允许自动重放")
+
+  const entrySrc = readText(join(ROOT, "index.mjs")) ?? ""
+  ok(!/_internal/.test(entrySrc), "生产入口不导出测试钩子", "测试钩子不该出现在插件公开面")
+}
+
 const fails = results.filter((r) => r.level === "fail")
 const warns = results.filter((r) => r.level === "warn")
 const passes = results.filter((r) => r.level === "pass")

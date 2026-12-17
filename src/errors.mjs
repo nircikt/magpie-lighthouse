@@ -51,6 +51,11 @@ export function redactSecrets(text) {
     "$1=[redacted]",
   )
   s = s.replace(/\b(cookie|set-cookie)\s*:\s*[^\n]+/gi, "$1: [redacted]")
+  // JSON 形态：{"skey":"..."} / {"refreshToken":"..."}（上游错误体常回显请求字段）
+  s = s.replace(
+    /("(?:__Secure-ot_session|skey|p_skey|refreshToken|accessToken|csrfCode)"\s*:\s*")[^"]*(")/gi,
+    "$1[redacted]$2",
+  )
   s = s.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[jwt]")
   return s
 }

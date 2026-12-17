@@ -616,10 +616,8 @@ function cookieCreds(creds, extra = {}) {
     metadata: {
       kind: "cookie",
       uin: creds.uin,
-      skey: creds.skey,
-      ...(creds.p_uin ? { p_uin: creds.p_uin } : {}),
-      ...(creds.p_skey ? { p_skey: creds.p_skey } : {}),
       ...(extra.note ? { note: extra.note } : {}),
+      ...(extra.fallback ? { fallback: extra.fallback } : {}),
     },
   }
 }
@@ -653,6 +651,7 @@ async function oauthFromSession(sessionValue, options, fallbackConsole, signal) 
     if (fallbackConsole) {
       return cookieCreds(fallbackConsole, {
         note: `换 JWT 失败（${err?.code ?? "ERROR"}），已降级为控制台 cookie 登录。`,
+        fallback: "cookie",
       })
     }
     throw err
@@ -703,7 +702,13 @@ export function pickSessionValue(cookies) {
  * @param {Array<{ name?: string, value?: string, domain?: string }>} cookies
  */
 export function pickConsoleCreds(cookies) {
-  const all = (cookies ?? []).filter((c) => c && c.name && c.value != null)
+  const nowSec = Date.now() / 1000
+  const all = (cookies ?? []).filter((c) => {
+    if (!c || !c.name || c.value == null) return false
+    // 过期 cookie 不能导入（-1/0 表示 session cookie，保留）
+    const expires = Number(c.expires)
+    return !(Number.isFinite(expires) && expires > 0 && expires < nowSec)
+  })
   if (!all.length) return null
 
   // ⚠ 不能把整个 cookie 罐拼成一条串再解析：实测本机同时存在

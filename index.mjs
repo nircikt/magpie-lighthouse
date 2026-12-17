@@ -26,16 +26,7 @@
 import { configHook } from "./src/hooks/config.mjs"
 import { authHooks } from "./src/auth.mjs"
 import { modelsHook } from "./src/hooks/models.mjs"
-import {
-  PROVIDER,
-  PROVIDER_NAME,
-  BASE_V1,
-  DEFAULT_MODEL,
-  MAX_TOKENS_CAP,
-  modelSpecs,
-  staticModels,
-  providerModels,
-} from "./src/context.mjs"
+import { PROVIDER } from "./src/context.mjs"
 
 export const LighthouseAuthPlugin = async (input, options) => {
   return {
@@ -49,14 +40,3 @@ export const LighthouseAuthPlugin = async (input, options) => {
   }
 }
 
-// 供测试引用（⚠ 入口里只导出**一个**函数，否则会被当成多个插件）
-export const _internal = {
-  PROVIDER,
-  PROVIDER_NAME,
-  BASE_V1,
-  DEFAULT_MODEL,
-  MAX_TOKENS_CAP,
-  modelSpecs,
-  staticModels,
-  providerModels,
-}
