@@ -66,13 +66,24 @@ if (head.ok && localTag.ok) {
 // 4. 远端 tag 指向同一个 commit
 if (has("--remote") || has("--live")) {
   const remote = run("git", ["ls-remote", "origin", `refs/tags/${tag}^{}`, `refs/tags/${tag}`])
+  let remoteSha = ""
   if (remote.ok && remote.out) {
     const lines = remote.out.split("\n").filter(Boolean)
     const peeled = lines.find((line) => line.endsWith("^{}")) ?? lines[0]
-    const sha = peeled.split(/\s+/)[0]
-    ok(sha === head.out, `远端 tag ${tag} == HEAD`, `remote ${sha?.slice(0, 7)} != HEAD ${head.out.slice(0, 7)}`)
+    remoteSha = peeled.split(/\s+/)[0]
   } else {
-    ok(false, `远端 tag ${tag} 可读`, remote.out || "git ls-remote 失败")
+    // git ls-remote 在某些代理/网络下会 EOF；gh api 走另一条路，仍可核对远端 tag
+    const ref = run("gh", ["api", `repos/nircikt/magpie-lighthouse/git/ref/tags/${tag}`, "--jq", ".object.sha"])
+    if (ref.ok && /^[0-9a-f]{40}$/.test(ref.out)) {
+      const obj = run("gh", ["api", `repos/nircikt/magpie-lighthouse/git/tags/${ref.out}`, "--jq", ".object.sha"])
+      remoteSha = obj.ok && /^[0-9a-f]{40}$/.test(obj.out) ? obj.out : ref.out
+    }
+    if (!remoteSha) {
+      ok(false, `远端 tag ${tag} 可读`, remote.out || "git ls-remote / gh api 都失败")
+    }
+  }
+  if (remoteSha) {
+    ok(remoteSha === head.out, `远端 tag ${tag} == HEAD`, `remote ${remoteSha.slice(0, 7)} != HEAD ${head.out.slice(0, 7)}`)
   }
 } else {
   skip("远端 tag == HEAD", "加 --remote 检查")
@@ -99,6 +110,7 @@ if (installDir && existsSync(installedPkgPath)) {
 // 5b. npm 打包内容（有 npm 才查）
 {
   const pack = run("npm", ["pack", "--dry-run", "--json"])
+  const fallback = pack.ok ? null : run("bun", ["pm", "pack", "--dry-run"])
   if (pack.ok) {
     try {
       const entries = JSON.parse(pack.out)
@@ -108,8 +120,10 @@ if (installDir && existsSync(installedPkgPath)) {
     } catch (err) {
       ok(false, "npm pack --json 可解析", String(err?.message ?? err))
     }
+  } else if (fallback?.ok) {
+    ok(/tests\//.test(fallback.out), "bun pm pack 包含 tests/", fallback.out.slice(-300))
   } else {
-    skip("npm pack 内容", "npm 不可用")
+    skip("打包内容", "npm / bun 都不可用")
   }
 }
 

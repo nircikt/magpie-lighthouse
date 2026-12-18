@@ -103,6 +103,13 @@ test("wechat 不需要 Chromium —— 本地页自己承载二维码（手机�
   try {
     assert.equal(out.opened, false)
     assert.match(out.url, /127\.0\.0\.1/)
+    // authorize() 不再等 config：页面打开后通过 /config 懒加载
+    assert.equal(fetchImpl.calls.length, 0)
+    const cfg = await fetch(`${out.url.replace(/\/login$/, "/config")}`).then((r) => r.json())
+    assert.equal(cfg.ok, true)
+    assert.equal(cfg.appid, "wx-test-appid")
+    assert.equal(cfg.state, "state-123")
+    assert.equal(fetchImpl.calls.length, 1)
   } finally {
     out.__capture?.close()
   }
@@ -180,6 +187,18 @@ test("cookie.callback 粘 p_uin+p_skey → 可操作报错（上游不认这一�
       return true
     },
   )
+})
+
+test("oauthCreds：没有 userId 时 uid 按凭据哈希，不再固定 lighthouse-oauth", async () => {
+  const fresh = jwt({ exp: Math.floor(Date.now() / 1000) + 7200 })
+  const fetchImpl = fakeFetch(() => ({ data: { Response: { AccessToken: fresh } } }))
+  const cookie = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "cookie")
+  const desc = await cookie.authorize()
+  const a = await desc.callback(`__Secure-ot_session=${SESSION}`)
+  // 用同一 session 再登一次应得到同一 uid；不同 session 必须不同
+  const b = await desc.callback(`__Secure-ot_session=${SESSION}`)
+  assert.equal(a.uid, b.uid)
+  assert.notEqual(a.uid, "lighthouse-oauth")
 })
 
 test("cookie.callback 空输入 → 报错而不是带着垃圾凭据去打上游", async () => {

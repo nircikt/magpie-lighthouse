@@ -15,8 +15,25 @@
 // ⚠ 想加模型？先确认它在 SPEC §2 的表里 —— 没有命名空间前缀的 id 发上去只会得到
 //   `LLM(x) is not loaded`。
 
-import { providerModels } from "../context.mjs"
+import { canonicalModelId, modelSpecs, providerModels } from "../context.mjs"
 import { peekRates, readRates } from "../pricing.mjs"
+
+/** 官方选择器里出现、但不在我们静态表里的模型（只提示，不自动入目录）。 */
+export function discoverCandidates(rows) {
+  const known = new Set(modelSpecs().map((spec) => spec.id))
+  const out = []
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const id = String(row?.model ?? "").trim()
+    if (!id || known.has(canonicalModelId(id))) continue
+    const rate = Number(row?.priceRate)
+    out.push({
+      id,
+      rate: Number.isFinite(rate) && rate >= 0 ? rate : undefined,
+      hidden: Number(row?.showPriceRate) === 0 || Number(row?.weight) === 0,
+    })
+  }
+  return out
+}
 
 export function modelsHook() {
   return async (_getAuth) => {
@@ -25,7 +42,15 @@ export function modelsHook() {
     // 不在 models() 里 await 公开倍率：断网时 GUI 模型列表不该等满 5 秒。
     // 先返回缓存/静态快照，后台刷新下一次生效。
     const rates = peekRates()
-    void readRates().catch(() => {})
+    void readRates()
+      .then((result) => {
+        const candidates = discoverCandidates(result?.rows)
+        if (candidates.length && process.env.LIGHTHOUSE_DEBUG_FILE) {
+          // 只记候选，不自动路由：能力未验证的模型不能直接进目录
+          console.error(`[lighthouse] rainbow candidates: ${JSON.stringify(candidates).slice(0, 800)}`)
+        }
+      })
+      .catch(() => {})
     return providerModels(rates)
   }
 }

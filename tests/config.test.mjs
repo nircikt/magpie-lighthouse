@@ -8,7 +8,7 @@ import { afterEach, test } from "node:test"
 import assert from "node:assert/strict"
 
 import { configHook, mergeModels } from "../src/hooks/config.mjs"
-import { modelsHook } from "../src/hooks/models.mjs"
+import { discoverCandidates, modelsHook } from "../src/hooks/models.mjs"
 import { staticModels } from "../src/context.mjs"
 import { __setHttpFetchForTest } from "../src/net.mjs"
 
@@ -189,4 +189,15 @@ test("modelsHook：未登录也返回 9 个模型，且是 Model 形状（toolca
   assert.equal(one.capabilities.toolcall, false)
   assert.equal(one.tool_call, undefined)
   assert.equal(typeof one.capabilities.input, "object")
+})
+
+test("Rainbow 候选发现：只列未知模型，不自动入目录", () => {
+  const rows = [
+    { model: "TokenHub/glm-5.3", priceRate: "0.77" },
+    { model: "TokenHub/new-model", priceRate: "0.5", showPriceRate: 1 },
+    { model: "TokenHub/hidden", priceRate: "0", weight: 0 },
+  ]
+  const found = discoverCandidates(rows)
+  assert.deepEqual(found.map((item) => item.id), ["TokenHub/new-model", "TokenHub/hidden"])
+  assert.equal(found[1].hidden, true)
 })

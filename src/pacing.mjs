@@ -196,6 +196,13 @@ export function createFilePacer({
   const ensureDir = () => {
     try {
       mkdirSync(dir, { recursive: true })
+      if (process.platform !== "win32") {
+        try {
+          chmodSync(dir, 0o700)
+        } catch {
+          /* 文件系统不支持 */
+        }
+      }
     } catch {
       /* 目录建不了就退化成内存间隔 */
     }

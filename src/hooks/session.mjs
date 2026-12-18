@@ -10,6 +10,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { DEFAULT_AGENT, newConversationId } from "../context.mjs"
+import { withFileLockSync } from "../lock.mjs"
 
 /** 上游会话表上限：登录/会话多了不能无限涨 */
 export const SESSION_CAP = 512
@@ -45,6 +46,13 @@ function loadStore() {
 function saveStore(store) {
   try {
     mkdirSync(stateDir(), { recursive: true })
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(stateDir(), 0o700)
+      } catch {
+        /* 文件系统不支持 */
+      }
+    }
     const target = storeFile()
     const tmp = `${target}.${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(store))
@@ -100,9 +108,12 @@ export function sessionFor(sessions, key, sessionId, agent = DEFAULT_AGENT) {
   sessions.set(mapKey, session)
 
   if (shouldPersist()) {
-    const store = loadStore()
-    store.entries = prune({ ...store.entries, [mapKey]: { cid: session.conversationId, at: Date.now() } })
-    saveStore(store)
+    // 多个冷启动进程可能同时新建会话：read-modify-write 必须加锁，否则丢 cid
+    withFileLockSync(stateDir(), "sessions.lock", () => {
+      const store = loadStore()
+      store.entries = prune({ ...store.entries, [mapKey]: { cid: session.conversationId, at: Date.now() } })
+      saveStore(store)
+    })
   }
   return session
 }

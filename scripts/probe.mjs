@@ -265,7 +265,7 @@ if (!chat.ok) {
 say()
 
 // ③ 额度接口原始返回 —— usage 钩子的字段名就靠这段校准
-say("── 3. DescribeUserBillingStatus（原始返回，截断 2000 字符） ──")
+say("── 3. DescribeUserBillingStatus（历史参考；主额度接口见第 4 步） ──")
 const seq = `${Date.now()}-1`
 /**
  * 新链路查额度：官方客户端是把 access token **当 `ot_session` cookie** 发的

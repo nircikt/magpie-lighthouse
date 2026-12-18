@@ -1,3 +1,18 @@
+## 0.2.12 — 2026-12-18
+
+**第六轮：账号身份、登录耗时、跨进程状态与产品项收口**
+
+- OAuth 缺 userId 时 uid 改为凭据哈希（不再固定 `lighthouse-oauth`，避免两个账号互相覆盖）。
+- 控制台扫码拿到 uin+skey 立即返回 cookie；`mintGraceMs` 默认 0（需要复测��显式 >0）。
+- “导入”改 `about:blank`，只为读 profile cookie，不再加载终端页。
+- `sessions.json` / `net-state.json` 写入加跨进程同步锁（`src/lock.mjs`），冷启动并发不再丢条目。
+- 新增 `LIGHTHOUSE_TTFB_MS` / `LIGHTHOUSE_IDLE_MS` / `LIGHTHOUSE_UA`。
+- 状态目录本身 `0700`（POSIX）；Windows profile 仍用 icacls。
+- 扫码页 `authorize()` 真正立刻返回：微信 config 由页面 `/config` 懒加载（离线测试验证）。
+- Rainbow 未知模型只做候选发现并写调试日志，不自动入目录（能力未验证不路由）。
+- probe 第 3 步标注为历史参考；verify-release 打包门支持 `bun pm pack` 回退。
+- CI Bun job 保持非阻塞（本机无 Bun，无法发布前验证兼容度；等 CI 连续绿后再收紧）。
+
 ## 0.2.11 — 2026-12-18
 
 **第五轮：取消残角、权限、usage 默认与诊断工具**

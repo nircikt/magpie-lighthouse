@@ -52,6 +52,7 @@ import {
   issueAccessToken,
   startWechatLogin,
 } from "../login/wechat.mjs"
+import { createHash } from "node:crypto"
 import { findBrowser, profileDir, sleep, withBrowserSession } from "../login/cdp.mjs"
 
 /** 扫码默认给 5 分钟（微信码本身 5 分钟过期）。 */
@@ -70,7 +71,9 @@ const POLL_MS = 1200
  * 早先这里是干等满 300 秒才降级，用户体验是"扫完就没反应了"。可用
  * `options.mintGraceMs` 覆盖。
  */
-const MINT_GRACE_MS = 8000
+// 控制台 SSO 实测铸不出 __Secure-ot_session，默认不再导航/空等。
+// 需要复测时设 options.mintGraceMs（或环境变量调用方传参）> 0。
+const MINT_GRACE_MS = 0
 
 /** `__Secure-ot_session` 的名字集合（小写比较，两种大小写拼法都认）。 */
 const SESSION_NAMES = new Set(SESSION_COOKIE_ALIASES.map((n) => n.toLowerCase()))
@@ -301,15 +304,18 @@ async function consoleScan(options, signal) {
         //   那条新链路要的是 OrcaTerm 自己的微信 OAuth，跟控制台 SSO 不是一条线。
         //   所以这里只给一小段宽限期（默认 8 秒）看一眼，拿不到就立刻用控制台 cookie
         //   返回，不要像早先那样干等满 300 秒再降级 —— 用户以为卡死。
-        if (consoleCreds && !navigated) {
-          navigated = true
-          await session.navigate(TERMINAL_URL).catch(() => {})
-          const graceUntil = Date.now() + (options.mintGraceMs ?? MINT_GRACE_MS)
-          while (Date.now() < graceUntil) {
-            if (signal?.aborted) break
-            await sleep(POLL_MS, signal)
-            const late = pickSessionValue(await session.cookies().catch(() => []))
-      if (late) return await oauthFromSession(late, options, consoleCreds, signal)
+        if (consoleCreds) {
+          const graceMs = Number(options.mintGraceMs ?? MINT_GRACE_MS) || 0
+          if (graceMs > 0 && !navigated) {
+            navigated = true
+            await session.navigate(TERMINAL_URL).catch(() => {})
+            const graceUntil = Date.now() + graceMs
+            while (Date.now() < graceUntil) {
+              if (signal?.aborted) break
+              await sleep(POLL_MS, signal)
+              const late = pickSessionValue(await session.cookies().catch(() => []))
+              if (late) return await oauthFromSession(late, options, consoleCreds, signal)
+            }
           }
           return cookieCreds(consoleCreds, {
             note:
@@ -448,7 +454,8 @@ async function importScan(options, signal) {
   return withBrowserSession(
     {
       browser,
-      url: TERMINAL_URL,
+      // 只是读 profile cookie，不需要加载远端页面
+      url: "about:blank",
       profile: profileDir(),
       signal,
       onProgress: options.onProgress,
@@ -493,14 +500,11 @@ async function importScan(options, signal) {
  * @param {object} options
  */
 async function captureAuthorize(options) {
-  // 配置读取放在 authorize 里会阻塞“立刻返回”的契约：用更短的超时兜住，
-  // 拿不到就让用户改走粘贴 cookie 那条路。
-  const started = await startWechatLogin({ fetchImpl: options.fetchImpl, base: options.base, timeoutMs: 8_000 })
+  // authorize() 必须立刻返回：config 由扫码页打开后通过 /config 懒加载。
   const cap = createQrCapturePage({
-    appid: started.appid,
-    redirectUri: started.redirectUri,
-    state: started.state,
     timeoutMs: options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS,
+    loadConfig: () =>
+      startWechatLogin({ fetchImpl: options.fetchImpl, base: options.base, timeoutMs: 8_000 }),
   })
 
   let pageUrl
@@ -568,7 +572,12 @@ async function captureAuthorize(options) {
  * @param {{ accessToken: string, session?: string, refreshToken?: string, expiresAt: number, userId?: string, nickname?: string }} o
  */
 function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
-  const uid = String(userId || "lighthouse-oauth")
+  const explicit = String(userId ?? "").trim()
+  // 没有 userId 时不能固定成 "lighthouse-oauth"：两个账号会互相覆盖。
+  // 用 refreshToken/session/accessToken 的稳定哈希兜底（同一凭据 → 同一 uid）。
+  const material = String(refreshToken || session || accessToken || "").trim()
+  const uid =
+    explicit || `oauth-${createHash("sha256").update(material || String(Date.now())).digest("hex").slice(0, 16)}`
   const label = nickname ? `Lighthouse AI·${nickname}` : `Lighthouse AI·${uid.slice(0, 8)}`
   const expires = Number(expiresAt) || 0
   const rt = String(refreshToken ?? "").trim()

@@ -44,7 +44,7 @@ export function parseRates(payload) {
 export async function readRates() {
   const cache = rateCache()
   const ttl = cache.ok ? SUCCESS_TTL_MS : FAILURE_TTL_MS
-  if (cache.at && Date.now() - cache.at < ttl) return cache.rates
+  if (cache.at && Date.now() - cache.at < ttl) return { rates: cache.rates, rows: [] }
   // 并发合并：GUI 打开多个面板不该同时打三次 Rainbow
   if (cache.pending) return cache.pending
 
@@ -58,10 +58,15 @@ export async function readRates() {
         timeoutMs: 5000,
       })
       if (response.ok) {
-        const next = parseRates(await response.json())
+        const payload = await response.json()
+        const next = parseRates(payload)
         // 空结果不覆盖上一次的好数据（上游偶尔返回空组）
         cache.rates = Object.keys(next).length ? next : cache.rates
         cache.ok = true
+        const rows = Array.isArray(payload?.data)
+          ? payload.data.find((group) => group.group === PRICING_GROUP)?.rows ?? []
+          : []
+        return { rates: cache.rates, rows }
       } else {
         cache.ok = false
       }
@@ -72,7 +77,7 @@ export async function readRates() {
       cache.at = Date.now()
       cache.pending = null
     }
-    return cache.rates
+    return { rates: cache.rates, rows: [] }
   })()
 
   cache.pending = pending

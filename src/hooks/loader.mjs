@@ -96,7 +96,9 @@ export { actionOf, failureResponse, headKind, parseInitBody } from "./response.m
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
 const UPSTREAM_REFERER = `${UPSTREAM_ORIGIN}/terminal`
+// UA 可用 LIGHTHOUSE_UA 覆盖（上游若按版本风控，不必改代码）；默认保持已实测的桌面客户端形态。
 const USER_AGENT =
+  String(process.env.LIGHTHOUSE_UA ?? "").trim() ||
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 
@@ -131,6 +133,18 @@ function envNumber(name) {
   if (raw === "") return undefined
   const n = Number(raw)
   return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+/** 首字节预算（ms）：默认 25s，可用 LIGHTHOUSE_TTFB_MS 调整。 */
+function ttfbBudgetMs() {
+  const n = Number(String(process.env.LIGHTHOUSE_TTFB_MS ?? "").trim())
+  return Number.isFinite(n) && n >= 1_000 ? Math.min(Math.floor(n), 300_000) : 25_000
+}
+
+/** 流中空闲预算（ms）：默认 90s，可用 LIGHTHOUSE_IDLE_MS 调整。 */
+function idleBudgetMs() {
+  const n = Number(String(process.env.LIGHTHOUSE_IDLE_MS ?? "").trim())
+  return Number.isFinite(n) && n >= 1_000 ? Math.min(Math.floor(n), 600_000) : 90_000
 }
 
 // redactUrl 由 errors.mjs 提供（SPEC 铁律 6）：抹掉 URL 查询串，避免 csrfCode 之类的派生凭据进日志
@@ -275,7 +289,8 @@ async function handleChat(args, creds, state) {
   // 首字节预算：25s 内必须拿到可判定的响应头/首块，之后交给流式解析。
   // 这是整条请求唯一的「上游装死」保护；没有它，peek/读流可以无限挂。
   const ttfb = new AbortController()
-  const ttfbTimer = setTimeout(() => ttfb.abort(), 25_000)
+  const budgetMs = ttfbBudgetMs()
+  const ttfbTimer = setTimeout(() => ttfb.abort(), budgetMs)
   ttfbTimer.unref?.()
   const signal =
     clientSignal && typeof AbortSignal.any === "function"
@@ -309,9 +324,9 @@ async function handleChat(args, creds, state) {
       body: JSON.stringify(upstream),
       signal,
       retry: 0,
-      // 聊天允许更长的 TTFB；流中空闲 90s 判定上游装死
-      ttfbMs: 30_000,
-      idleMs: 90_000,
+      // 聊天允许更长的 TTFB；流中空闲按配置判定上游装死
+      ttfbMs: budgetMs + 5_000,
+      idleMs: idleBudgetMs(),
     })
   } catch (err) {
     if (signal?.aborted || err?.name === "AbortError") {
@@ -345,7 +360,7 @@ async function handleChat(args, creds, state) {
     return errorResponse(
       502,
       ttfb.signal.aborted
-        ? "等待 Lighthouse AI 首字节超时（25s）。上游可能过载或凭据被静默拒绝。"
+        ? `等待 Lighthouse AI 首字节超时（${Math.round(budgetMs / 1000)}s）。上游可能过载或凭据被静默拒绝。`
         : redactUrl(`读取上游响应失败：${err?.message ?? err}`),
       { code: ttfb.signal.aborted ? "upstream_timeout" : "upstream_reset" },
     )

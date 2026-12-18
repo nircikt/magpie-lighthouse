@@ -56,14 +56,14 @@ test("prices refresh from the official selector and failures fall back to the ve
     assert.equal(init.headers.cookie, undefined)
     return Response.json(catalog([{ model: "TokenHub/glm-5.3", priceRate: "0.81" }]))
   })
-  assert.deepEqual(await readRates(), { "TokenHub/glm-5.3": 0.81 })
+  assert.deepEqual((await readRates()).rates, { "TokenHub/glm-5.3": 0.81 })
 
   // TTL 内不再联网：即使 fetch 这时坏了，也返回上次成功的值
   __setHttpFetchForTest(async () => { throw new Error("offline") })
-  assert.deepEqual(await readRates(), { "TokenHub/glm-5.3": 0.81 })
+  assert.deepEqual((await readRates()).rates, { "TokenHub/glm-5.3": 0.81 })
 
   // 真正的失败（没有可回退的缓存）只返回空表，模型仍用源码里的快照倍率
   __resetRateCache()
-  assert.deepEqual(await readRates(), {})
-  assert.equal(providerModels(await readRates())["GLM-5.3"].rate, 0.77)
+  assert.deepEqual((await readRates()).rates, {})
+  assert.equal(providerModels((await readRates()).rates)["GLM-5.3"].rate, 0.77)
 })

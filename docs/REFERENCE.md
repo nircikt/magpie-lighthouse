@@ -323,6 +323,9 @@ magpie provider test lighthouse          # 出字验证
 | `LIGHTHOUSE_CHAT_URL` | 覆盖聊天端点（本地假上游、区域端点或自建代理；默认按 agent 生成） |
 | `LIGHTHOUSE_SESSION_PERSIST` | `0` 关闭 `<STATE_DIR>/sessions.json`（默认开启，测试进程自动关闭） |
 | `LIGHTHOUSE_USAGE` | `auto`（默认：宿主网关补 usage） / `always` / `request`（只按客户端 stream_options） |
+| `LIGHTHOUSE_TTFB_MS` | 首字节预算（ms），默认 25000，范围 1000–300000 |
+| `LIGHTHOUSE_IDLE_MS` | 流中空闲预算（ms），默认 90000，范围 1000–600000 |
+| `LIGHTHOUSE_UA` | 覆盖上游 User-Agent（默认保持已实测的桌面客户端形态） |
 | `LIGHTHOUSE_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
 | `LIGHTHOUSE_TRANSPORT` | `https`（默认）= `node:https` 直连；`fetch` = 退回全局 fetch + 临时剥代理变量 |
 | `LIGHTHOUSE_DIRECT_FETCH` | 只对 `LIGHTHOUSE_TRANSPORT=fetch` 生效：设 `0` 关掉「剥代理」 |

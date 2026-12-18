@@ -464,7 +464,15 @@ export async function exchangeWechatCode({
  * @param {{ appid: string, redirectUri: string, state: string, timeoutMs?: number, host?: string, port?: number }} o
  * @returns {{ ready: Promise<string>, wait: Promise<{ code: string, state: string }>, close: () => void }}
  */
-export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300_000, host = "127.0.0.1", port = 0 }) {
+export function createQrCapturePage({
+  appid,
+  redirectUri,
+  state,
+  timeoutMs = 300_000,
+  host = "127.0.0.1",
+  port = 0,
+  loadConfig,
+}) {
   let bridgeOrigin = OAUTH_BASE_LEGACY
   try {
     bridgeOrigin = new URL(redirectUri).origin
@@ -478,6 +486,18 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
   let readyReject
   let settled = false
   let timer = null
+  // 懒加载：authorize() 不再等 config；页面打开时才拉 appid/state。
+  let current = { appid, redirectUri, state }
+  // 真正懒加载：只有页面请求 /config 时才调上游，authorize() 不碰网络。
+  let configPromise = null
+  const ensureConfig = () => {
+    if (typeof loadConfig !== "function") return null
+    if (!configPromise) {
+      configPromise = Promise.resolve().then(() => loadConfig())
+      configPromise.catch(() => {})
+    }
+    return configPromise
+  }
 
   const ready = new Promise((res, rej) => {
     readyResolve = res
@@ -514,9 +534,38 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
   const handle = (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1")
 
+    if (req.method === "GET" && url.pathname === "/config") {
+      const pending = ensureConfig()
+      if (!pending) {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" })
+        res.end(JSON.stringify({ ok: true, ...current }))
+        return
+      }
+      pending
+        .then((cfg) => {
+          current = {
+            appid: String(cfg?.appid ?? ""),
+            redirectUri: String(cfg?.redirectUri ?? cfg?.redirect_uri ?? ""),
+            state: String(cfg?.state ?? ""),
+          }
+          try {
+            bridgeOrigin = new URL(current.redirectUri).origin
+          } catch {
+            /* 用默认值 */
+          }
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" })
+          res.end(JSON.stringify({ ok: Boolean(current.appid && current.state), ...current }))
+        })
+        .catch((err) => {
+          res.writeHead(502, { "content-type": "application/json; charset=utf-8" })
+          res.end(JSON.stringify({ ok: false, error: redactSecrets(String(err?.message ?? err)).slice(0, 300) }))
+        })
+      return
+    }
+
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/login")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-      res.end(capturePageHtml({ appid, redirectUri, state, bridgeOrigin }))
+      res.end(capturePageHtml({ appid: current.appid, redirectUri: current.redirectUri, state: current.state, bridgeOrigin }))
       return
     }
 
@@ -541,7 +590,7 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
         } catch {
           /* 下面统一判 */
         }
-        const stateOk = typeof body?.state === "string" && body.state === state
+        const stateOk = typeof body?.state === "string" && body.state === current.state
         const code = typeof body?.code === "string" ? body.code : ""
         const ok = Boolean(code) && !body?.error && stateOk
         res.writeHead(200, { "content-type": "application/json" })
@@ -549,7 +598,7 @@ export function createQrCapturePage({ appid, redirectUri, state, timeoutMs = 300
         if (!ok || settled) return
         settled = true
         clearTimeout(timer)
-        settle({ code, state })
+        settle({ code, state: current.state })
       })
       return
     }
@@ -662,23 +711,42 @@ function capturePageHtml({ appid, redirectUri, state, bridgeOrigin }) {
 <div id="done"></div>
 <script src="https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js"></script>
 <script>
-  const APPID = ${JSON.stringify(appid)};
-  const REDIRECT = ${JSON.stringify(redirectUri)};
-  const STATE = ${JSON.stringify(state)};
-  const TRUSTED_ORIGIN = ${JSON.stringify(bridgeOrigin)};
+  let APPID = ${JSON.stringify(appid)};
+  let REDIRECT = ${JSON.stringify(redirectUri)};
+  let STATE = ${JSON.stringify(state)};
+  let TRUSTED_ORIGIN = ${JSON.stringify(bridgeOrigin)};
 
   // self_redirect: true —— 返回落在组件自己的内层 iframe 里。
   // 设成 false（默认）会导航顶层窗口，把本页顶掉，下面那个 postMessage 就永远收不到。
-  new WxLogin({
-    self_redirect: true,
-    id: 'wxqr',
-    appid: APPID,
-    scope: 'snsapi_login',
-    redirect_uri: encodeURIComponent(REDIRECT),
-    state: STATE,
-    style: 'black',
-    href: '',
-  });
+  function renderQr() {
+    document.getElementById('wxqr').innerHTML = '';
+    new WxLogin({
+      self_redirect: true,
+      id: 'wxqr',
+      appid: APPID,
+      scope: 'snsapi_login',
+      redirect_uri: encodeURIComponent(REDIRECT),
+      state: STATE,
+      style: 'black',
+      href: '',
+    });
+  }
+
+  async function boot() {
+    try {
+      const r = await fetch(new URL('config', location.href));
+      const j = await r.json();
+      if (!j.ok || !j.appid || !j.state) throw new Error(j.error || '登录配置不可用');
+      APPID = j.appid;
+      REDIRECT = j.redirectUri;
+      STATE = j.state;
+      try { TRUSTED_ORIGIN = new URL(REDIRECT).origin; } catch {}
+      renderQr();
+    } catch (err) {
+      done('登录配置读取失败：' + err + '。可改用「粘贴 Cookie」。', true);
+    }
+  }
+  boot();
 
   function done(text, isErr) {
     document.getElementById('wrap').style.display = 'none';

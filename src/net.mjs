@@ -28,6 +28,7 @@ import http from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import https from "node:https"
+import { withFileLockSync } from "./lock.mjs"
 import { Readable } from "node:stream"
 
 const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
@@ -469,8 +470,10 @@ function readHostCache() {
 }
 
 function writeHostCache(hosts) {
-  const s = readState()
-  writeState({ ...s, hosts })
+  withFileLockSync(STATE_DIR, "net-state.lock", () => {
+    const s = readState()
+    writeState({ ...s, hosts })
+  })
 }
 
 function cachedIp(hostname) {
@@ -533,6 +536,13 @@ function readState() {
 function writeState(s) {
   try {
     mkdirSync(STATE_DIR, { recursive: true })
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(STATE_DIR, 0o700)
+      } catch {
+        /* 文件系统不支持 */
+      }
+    }
     writeFileSync(STATE_FILE, JSON.stringify(s), "utf8")
     if (process.platform !== "win32") {
       try {
@@ -579,24 +589,26 @@ function prefOf(state, host) {
 }
 
 function noteResult(via, ok, host = "default") {
-  const s = readState()
-  const now = Date.now()
-  const current = prefOf(s, host)
-  const setPref = (pref) => {
-    writeState({ ...s, prefs: { ...(s.prefs ?? {}), [host]: pref } })
-  }
-  if (ok) {
-    if (current.prefer !== via || current.fails) setPref({ prefer: via, until: 0, fails: 0 })
-    return
-  }
-  const fails = Number(current.fails) || 0
-  const nextFails = fails + 1
-  if (nextFails >= FAILS_TO_FLIP) {
-    // 翻转偏好：谁挂了就换另一条，10 分钟后再探
-    setPref({ prefer: via === "proxy" ? "direct" : "proxy", until: now + STICK_MS, fails: 0 })
-  } else {
-    setPref({ prefer: current.prefer, until: current.until ?? 0, fails: nextFails })
-  }
+  withFileLockSync(STATE_DIR, "net-state.lock", () => {
+    const s = readState()
+    const now = Date.now()
+    const current = prefOf(s, host)
+    const setPref = (pref) => {
+      writeState({ ...s, prefs: { ...(s.prefs ?? {}), [host]: pref } })
+    }
+    if (ok) {
+      if (current.prefer !== via || current.fails) setPref({ prefer: via, until: 0, fails: 0 })
+      return
+    }
+    const fails = Number(current.fails) || 0
+    const nextFails = fails + 1
+    if (nextFails >= FAILS_TO_FLIP) {
+      // 翻转偏好：谁挂了就换另一条，10 分钟后再探
+      setPref({ prefer: via === "proxy" ? "direct" : "proxy", until: now + STICK_MS, fails: 0 })
+    } else {
+      setPref({ prefer: current.prefer, until: current.until ?? 0, fails: nextFails })
+    }
+  })
 }
 
 /**
